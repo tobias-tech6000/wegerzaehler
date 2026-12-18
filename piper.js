@@ -3,6 +3,8 @@
 const BASE = new URL('./', import.meta.url).href;
 export const VOICES = {
   thorsten: { file: 'de_DE-thorsten-medium', label: 'Thorsten (männlich)', size: 63.2e6 },
+  thorsten2:{ file: 'de_DE-thorsten-medium-v2', label: 'Thorsten neu', size: 63.2e6 },
+  thorstenhigh:{ file: 'de_DE-thorsten-high', label: 'Thorsten hoch', size: 113.9e6 },
   kerstin:  { file: 'de_DE-kerstin-low',     label: 'Kerstin (weiblich)',  size: 63.1e6 },
   ramona:   { file: 'de_DE-ramona-low',      label: 'Ramona (weiblich)',   size: 63.1e6 },
   eva:      { file: 'de_DE-eva_k-x_low',     label: 'Eva (weiblich)',      size: 20.6e6 },
@@ -124,11 +126,13 @@ export function load(voice = currentVoice) {
 }
 
 // Text -> { samples: Float32Array, sampleRate }
+let infOverride = null;
+export const setInference = o => { infOverride = o; };
 export async function synth(text, rate = 1, voice = currentVoice, speaker = null) {
   const { session, cfg } = await load(voice);
   const { ort, phonemize } = await loadBase();
   const ids = toIds((await phonemize(text, cfg.espeak.voice)).phonemes, cfg.phoneme_id_map);
-  const inf = cfg.inference;
+  const inf = { ...cfg.inference, ...(infOverride || {}) };
   const feeds = {
     input: new ort.Tensor('int64', BigInt64Array.from(ids.map(BigInt)), [1, ids.length]),
     input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)]), [1]),
@@ -143,7 +147,13 @@ export async function synth(text, rate = 1, voice = currentVoice, speaker = null
 // Laute -> Zahlen mit der Tabelle der jeweiligen Stimme (wie Piper: ^ _ Laut _ Laut _ … $)
 function toIds(phonemes, map) {
   const pad = map['_'] || [0], ids = [...(map['^'] || [1]), ...pad];
-  for (const ph of phonemes) if (map[ph]) ids.push(...map[ph], ...pad);
+  for (let i = 0; i < phonemes.length; i++) {
+    // Neuere Stimmen kennen Doppellaute ("aɪ", "aʊ" …) als einen Laut
+    const pair = phonemes[i] + (phonemes[i + 1] || '');
+    if (phonemes[i + 1] && map[pair]) { ids.push(...map[pair], ...pad); i++; continue; }
+    const ph = phonemes[i];
+    if (map[ph]) ids.push(...map[ph], ...pad);
+  }
   ids.push(...(map['$'] || [2]));
   return ids;
 }

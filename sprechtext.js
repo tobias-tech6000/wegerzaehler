@@ -18,6 +18,13 @@
     return cardinal(n) + 'sten';
   }
 
+  // Jahre 1100–1999 sagt man "achtzehnhundertsieben", nicht "tausendachthundertsieben"
+  function yearWords(n) {
+    const h = Math.floor(n / 100), r = n % 100;
+    return cardinal(h) + 'hundert' + (r === 1 ? 'eins' : r ? cardinal(r) : '');
+  }
+  const NOT_YEAR = /^\s*(Einwohner|Einw|Ew|Meter|Kilometer|Zentimeter|Millimeter|Euro|Hektar|Quadrat|Kubik|Tonnen|Kilogramm|Liter|Menschen|Personen|Mitglieder|Plätze|Sitzplätze|Zuschauer|Besucher|Schüler|Studenten|Stück|Grad|Prozent|Mark|Gulden|Taler|Dollar|Häuser|Gebäude|Seiten|Fahrzeuge|Soldaten|Mann|PS|Kilowatt|Megawatt|Stufen|Betten|Zimmer|Hektoliter)/;
+
   const MONTHS = 'Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember';
   const ORD_NOUNS = `${MONTHS}|Jahrhundert|Jahrhunderts|Jahrtausend|Jahrtausends|Platz|Stock|Stockwerk|Etage|Klasse|Liga|Bundesliga|Geburtstag|Jahrestag|Mal|Grades|Grad|Weltkrieg|Weltkriegs|Armee|Division|Kompanie|Regiment|Bataillon|Wahlperiode|Legislaturperiode|Kreuzzug|Kreuzzugs|Dynastie|Sinfonie|Symphonie`;
 
@@ -70,6 +77,9 @@
     // "im 12./13. Jahrhundert" -> "im 12. bis 13."
     s = s.replace(/(\d)\.\/(\d)/g, '$1. bis $2');
     s = s.replace(UNIT_RX, (m, d, u) => `${d} ${UNIT_MAP[u]}`);
+    // Jahreszahlen (nach den Einheiten, damit "1250 Meter" keine Jahreszahl wird)
+    s = s.replace(/(^|[^\d.,])(1[1-9]\d\d)(?![\d.,]\d)/g, (m, pre, y, off, str) =>
+      NOT_YEAR.test(str.slice(off + m.length)) ? m : pre + yearWords(+y));
     s = s.replace(/-km\b/g, 'kilometer').replace(/\bkm\b/g, 'Kilometer'); // "Rhein-km", lose "km"
     // Hoch- und Sonderzeichen
     s = s.replace(/²/g, ' Quadrat').replace(/³/g, ' Kubik').replace(/§/g, 'Paragraf ').replace(/[„“”"»«]/g, '');
