@@ -312,6 +312,7 @@ function utter(text) {
   u.volume = +settings.volume;
   return u;
 }
+const say = t => (window.toSpeech ? window.toSpeech(t) : t); // Einheiten & Abkürzungen ausschreiben
 function chunks(text, max) {
   const parts = [];
   for (const s of splitSentences(text)) {
@@ -447,7 +448,7 @@ async function tell(c) {
     addLog(c.pl, source);
     setAudioSession(true);
     await chime();
-    await speak(`${where ? where + ': ' : ''}${c.pl.title}. ${text}`);
+    await speak(say(`${where ? where + ': ' : ''}${c.pl.title}. ${text}`));
   } catch (e) { console.warn(e); dlog('Fehler beim Erzählen: ' + (e.message || e)); }
   setAudioSession(false);
   speaking = false;
@@ -572,7 +573,7 @@ $('btnSkip').onclick = () => { stopSpeech(); if (paused) $('btnPause').click(); 
 $('btnRepeat').onclick = () => {
   if (!current || speaking) return;
   speaking = true; setAudioSession(true);
-  speak(`${current.title}. ${current.text}`).then(() => { speaking = false; setAudioSession(false); lastStoryEnd = now(); });
+  speak(say(`${current.title}. ${current.text}`)).then(() => { speaking = false; setAudioSession(false); lastStoryEnd = now(); });
 };
 
 // Einstellungen
@@ -603,6 +604,7 @@ $('btnTestVoice').onclick = async () => {
   await speak(KIDS[settings.kids] ? 'Schau mal nach rechts! Da oben auf dem Berg steht eine echte Ritterburg.' : 'So klinge ich. Rechts von dir, etwa 2 Kilometer entfernt: die Burg Rheinfels.');
   setAudioSession(false);
 };
+$('btnDiagOpen').onclick = () => { $('btnSettings').click(); setTimeout(() => $('btnDiag').scrollIntoView({ block: 'center' }), 50); };
 $('btnDiag').onclick = async () => {
   const txt = ['Wegerzähler-Diagnose', 'Einstellungen: ' + JSON.stringify(settings), ...diag].join('\n');
   try { await navigator.clipboard.writeText(txt); $('btnDiag').textContent = 'Kopiert – jetzt im Chat einfügen'; }
