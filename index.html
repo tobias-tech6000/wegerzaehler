@@ -26,6 +26,7 @@
     <p class="lead">Interessantes über Orte, an denen du gerade vorbeifährst, vorgelesen.</p>
     <button id="btnStart" class="big">Fahrt starten</button>
     <button id="btnDemo" class="ghost">Testfahrt durchs Rheintal (ohne Auto)</button>
+    <p class="hint">Kein Ton? Lautstärke hochdrehen und in den Einstellungen „Auch sprechen, wenn das iPhone auf lautlos steht“ einschalten.</p>
     <p class="hint">Vor der ersten Fahrt einmal im WLAN öffnen: Die Stimme (ca. 50–90 MB) lädt dann automatisch.</p>
     <p class="hint">Tipp: iPhone in die Halterung, ans Ladekabel, App geöffnet lassen. Der Bildschirm bleibt dann an.</p>
   </section>
@@ -101,13 +102,15 @@
 
     <fieldset>
       <legend>Ton &amp; Musik</legend>
-      <label>Wenn Musik oder Podcast läuft
+      <label class="check"><input type="checkbox" id="setSilent"> Auch sprechen, wenn das iPhone auf lautlos steht</label>
+      <small class="hint">Empfohlen. Musik (z. B. Spotify) wird dann während einer Erzählung kurz angehalten statt leiser. Grund: iOS schaltet bei lautlos jede andere Art von Web-Ton stumm.</small>
+      <label>Wenn Musik läuft und das iPhone nicht lautlos ist
         <select id="setMusic">
           <option value="duck">Musik leiser machen</option>
           <option value="pause">Musik kurz anhalten</option>
           <option value="mix">Musik normal weiterlaufen lassen</option>
         </select>
-        <small class="hint">Bitte einmal ausprobieren: Wie gut das klappt, hängt von iOS und der Musik-App ab.</small>
+        <small class="hint">Nur wählbar, wenn der Schalter oben aus ist. Bei „leiser machen“ oder „weiterlaufen“ ist die Erzählung im Lautlos-Modus nicht zu hören.</small>
       </label>
       <label class="check"><input type="checkbox" id="setChime"> Kurzer Ton vor jeder Erzählung</label>
       <label>Lautstärke der Erzählung

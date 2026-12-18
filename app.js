@@ -41,7 +41,7 @@ const KIDS = {
 const DEFAULTS = {
   freq: 'high', len: '5', voice: 'piper:thorsten', rate: '1',
   topics: TOPICS.map(t => t.id), kids: '0',
-  music: 'duck', chime: true, volume: '1', direction: true, effect: 'none',
+  music: 'duck', silent: true, chime: true, volume: '1', direction: true, effect: 'none',
 };
 const settings = Object.assign({}, DEFAULTS, load('settings', {}));
 if (settings.voiceV !== 2) { settings.voice = 'piper:thorsten'; settings.voiceV = 2; save('settings', settings); } // neue Stimme als Standard
@@ -265,30 +265,70 @@ function whereText(d, rel) {
 // ---------- Ton & Musik ----------
 // Safari (iOS 17+) kennt navigator.audioSession: damit sagt die Seite dem iPhone,
 // wie andere Audio-Apps (Spotify …) reagieren sollen.
-const SESSION = { duck: 'transient', pause: 'transient-solo', mix: 'ambient' };
+// Wichtig: "transient" und "ambient" werden von iOS im Lautlos-Modus stummgeschaltet.
+// Nur "playback" ist auch dann hörbar – hält dafür andere Musik an.
+const SESSION = { duck: 'transient', pause: 'playback', mix: 'ambient' };
+function storySession() { return settings.silent ? 'playback' : SESSION[settings.music]; }
 function setAudioSession(mode) {
   // mode: true = Erzählung läuft, false = Fahrt läuft (andere Musik ungestört), 'off' = App beendet
   try {
-    if (navigator.audioSession) navigator.audioSession.type = mode === 'off' ? 'auto' : mode ? SESSION[settings.music] : 'ambient';
-  } catch {}
+    if (navigator.audioSession) {
+      const type = mode === 'off' ? 'auto' : mode ? storySession() : 'ambient';
+      if (navigator.audioSession.type !== type) { navigator.audioSession.type = type; dlog('Audio-Modus: ' + type); }
+    }
+  } catch (e) { dlog('Audio-Modus nicht setzbar: ' + e.message); }
 }
-let actx = null, notBefore = 0;
-function chime() {
-  if (!settings.chime) { notBefore = 0; return Promise.resolve(); }
+// ---------- Abspielen über ein normales Audio-Element ----------
+// (Auf dem iPhone zuverlässiger als Web Audio, das "laufen" und trotzdem stumm sein kann.)
+const player = new Audio();
+player.preload = 'auto'; player.playsInline = true; player.setAttribute('playsinline', '');
+let playerUrl = null;
+function wavBlob(samples, sr) {
+  const n = samples.length, v = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return new Blob([v.buffer], { type: 'audio/wav' });
+}
+// Im Klick aufrufen: schaltet das Audio-Element für spätere Wiedergaben frei
+function unlockPlayer() {
   try {
-    audioCtx();
-    const t0 = actx.currentTime + 0.05;
-    [[880, 0], [1318.5, 0.18]].forEach(([f, dt]) => {
-      const o = actx.createOscillator(), g = actx.createGain();
-      o.type = 'sine'; o.frequency.value = f;
-      g.gain.setValueAtTime(0, t0 + dt);
-      g.gain.linearRampToValueAtTime(0.25 * +settings.volume, t0 + dt + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + dt + 0.6);
-      o.connect(g).connect(actx.destination); o.start(t0 + dt); o.stop(t0 + dt + 0.65);
-    });
-  } catch {}
-  notBefore = (actx?.currentTime || 0) + 0.8; // Stimme startet frühestens nach dem Ton
-  return new Promise(r => setTimeout(r, 800));
+    player.src = URL.createObjectURL(wavBlob(new Float32Array(2205), 22050));
+    player.play().then(() => dlog('Audio freigeschaltet'), e => dlog('Audio-Freischalten: ' + e.name));
+  } catch (e) { dlog('Audio-Freischalten fehlgeschlagen: ' + e.message); }
+}
+// Spielt Samples ab; Ergebnis: 'ended', 'stopped' oder 'blocked'
+let stopPlayer = null;
+function playSamples(samples, sr) {
+  return new Promise(res => {
+    if (playerUrl) URL.revokeObjectURL(playerUrl);
+    playerUrl = URL.createObjectURL(wavBlob(samples, sr));
+    const done = r => { stopPlayer = null; player.onended = player.onerror = null; res(r); };
+    stopPlayer = () => { player.pause(); done('stopped'); };
+    player.onended = () => done('ended');
+    player.onerror = () => { dlog('Audio-Fehler: ' + (player.error?.message || player.error?.code)); done('blocked'); };
+    player.volume = Math.min(1, +settings.volume);
+    player.src = playerUrl;
+    player.play().catch(e => { dlog('Abspielen blockiert: ' + e.name + ' ' + e.message); done('blocked'); });
+  });
+}
+// Hinweiston "Ding-Dong" als Samples
+function chimeSamples(sr) {
+  const n = Math.round(sr * 0.85), out = new Float32Array(n);
+  for (const [f, dt] of [[880, 0], [1318.5, 0.18]]) {
+    const s0 = Math.round(dt * sr);
+    for (let i = 0; i < sr * 0.65 && s0 + i < n; i++) {
+      const t = i / sr, env = Math.min(1, t / 0.02) * Math.exp(-t * 7);
+      out[s0 + i] += 0.25 * env * Math.sin(2 * Math.PI * f * t);
+    }
+  }
+  return out;
+}
+function concat(a, b) { const o = new Float32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
+async function chime() {
+  if (!settings.chime) return;
+  await playSamples(chimeSamples(22050), 22050);
 }
 
 // ---------- Sprechen ----------
@@ -370,60 +410,54 @@ function speakApple(text) {
   });
 }
 
-// Thorsten: Satz für Satz berechnen, während der vorige schon läuft.
-function audioCtx() {
-  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-  if (actx.state === 'suspended' && !paused) actx.resume?.();
-  return actx;
-}
-async function ensureRunning(ctx) {
-  if (ctx.state === 'running') return true;
-  try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 1500))]); } catch (e) { dlog('Ton-Fortsetzen fehlgeschlagen: ' + e.message); }
-  return ctx.state === 'running';
+// Natürliche Stimme: Satz für Satz berechnen; der nächste wird berechnet, während der vorige läuft.
+async function applyEffect(a) {
+  if (!settings.effect || settings.effect === 'none' || !fx.connect) return a.samples;
+  const sr = a.sampleRate, ab = new AudioBuffer({ length: a.samples.length, sampleRate: sr, numberOfChannels: 1 });
+  ab.copyToChannel(a.samples, 0);
+  const oc = new OfflineAudioContext(1, Math.ceil(fx.playDuration(ab, settings.effect) * sr) + 1, sr);
+  fx.connect(oc, ab, settings.effect, oc.destination).start();
+  const r = await oc.startRendering();
+  const d = r.getChannelData(0); let peak = 0; for (const x of d) peak = Math.max(peak, Math.abs(x));
+  if (peak > 0.95) for (let i = 0; i < d.length; i++) d[i] *= 0.95 / peak;
+  return d;
 }
 async function speakPiper(text) {
-  const ctx = audioCtx();
-  if (!(await ensureRunning(ctx))) {
-    dlog(`Ton blockiert (Zustand: ${ctx.state}) → iPhone-Stimme`);
-    return speakApple(text);
-  }
-  // Erster Teil nur der erste Satz (z. B. "Rechts von dir …: Burg X."), damit es schnell losgeht
+  // Erster Teil nur die Ansage (z. B. "Rechts von dir …: Burg X."), damit es schnell losgeht
   const [head, ...rest] = text.split('\n');
   const parts = rest.length ? [head.trim(), ...chunks(rest.join(' '), 160)] : chunks(text, 160);
-  let cancelled = false; const sources = []; let timer = null;
-  return new Promise(res => {
-    endSpeech = () => {
-      endSpeech = null; cancelled = true; clearTimeout(timer);
-      sources.forEach(s => { try { s.stop(); } catch {} });
-      res();
-    };
-    (async () => {
-      let t = ctx.currentTime + 0.05;
-      const gain = ctx.createGain(); gain.gain.value = +settings.volume; gain.connect(ctx.destination);
-      for (const p of parts) {
-        let a;
-        const pitch = fx.EFFECTS[settings.effect]?.pitch || 1;
-        const t0 = performance.now();
-        try { a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker()); }
-        catch (e) { console.warn(e); dlog('Sprachberechnung fehlgeschlagen: ' + (e.message || e)); continue; }
-        dlog(`Satz berechnet: ${(a.samples.length / a.sampleRate).toFixed(1)} s Ton in ${Math.round(performance.now() - t0)} ms, Ton: ${ctx.state}`);
-        if (cancelled) return;
-        const buf = ctx.createBuffer(1, a.samples.length, a.sampleRate);
-        buf.copyToChannel(a.samples, 0);
-        const src = fx.connect(ctx, buf, settings.effect, gain);
-        t = Math.max(t, ctx.currentTime + 0.05, notBefore);
-        src.start(t); sources.push(src);
-        t += fx.playDuration(buf, settings.effect) + 0.25; // kleine Pause zwischen Sätzen
-      }
-      if (cancelled) return;
-      const last = sources[sources.length - 1];
-      if (!last) { dlog('Kein Satz konnte berechnet werden → iPhone-Stimme'); endSpeech = null; await speakApple(text); return res(); }
-      last.onended = () => endSpeech?.();
-      // Absicherung, falls "onended" ausbleibt (bei Pause wird neu gewartet)
-      const guard = () => { timer = setTimeout(() => paused ? guard() : endSpeech?.(), Math.max(0, t - ctx.currentTime) * 1000 + 3000); };
-      guard();
-    })();
-  });
+  let cancelled = false;
+  endSpeech = () => { endSpeech = null; cancelled = true; stopPlayer?.(); };
+  const pitch = fx.EFFECTS[settings.effect]?.pitch || 1;
+  const synth = async p => {
+    const t0 = performance.now();
+    try {
+      const a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker());
+      const samples = await applyEffect(a);
+      dlog(`Satz berechnet: ${(samples.length / a.sampleRate).toFixed(1)} s Ton in ${Math.round(performance.now() - t0)} ms`);
+      return { samples, sr: a.sampleRate };
+    } catch (e) { dlog('Sprachberechnung fehlgeschlagen: ' + (e.message || e)); return null; }
+  };
+  let next = synth(parts[0]), played = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const cur = await next;
+    if (cancelled) return;
+    next = i + 1 < parts.length ? synth(parts[i + 1]) : null; // schon mal weiterrechnen
+    if (!cur) continue;
+    let samples = cur.samples;
+    if (i === 0 && settings.chime) samples = concat(chimeSamples(cur.sr), samples); // Hinweiston direkt davor
+    samples = concat(samples, new Float32Array(Math.round(cur.sr * 0.2))); // kleine Pause
+    const r = await playSamples(samples, cur.sr);
+    if (r === 'stopped' || cancelled) return;
+    if (r === 'blocked') {
+      dlog('Natürliche Stimme blockiert → iPhone-Stimme für den Rest');
+      endSpeech = null;
+      return speakApple(parts.slice(i).join(' '));
+    }
+    played++;
+  }
+  if (!played && !cancelled) { dlog('Kein Satz konnte berechnet werden → iPhone-Stimme'); endSpeech = null; return speakApple(text); }
+  endSpeech = null;
 }
 
 // Stimme im Hintergrund laden (einmalig ca. 90 MB, danach auf dem Gerät gespeichert)
@@ -472,8 +506,7 @@ async function tell(c) {
     show(current);
     addLog(c.pl, source);
     setAudioSession(true);
-    const chimeDone = chime();
-    if (!usingPiper()) await chimeDone; // iPhone-Stimme: erst Ton, dann sprechen
+    if (!usingPiper()) await chime(); // natürliche Stimme: Ton wird direkt vor die Ansage gesetzt
     await speak(say(`${where ? where + ': ' : ''}${c.pl.title}.`) + '\n' + say(text)); // Ansage zuerst, separat berechnet
   } catch (e) { console.warn(e); dlog('Fehler beim Erzählen: ' + (e.message || e)); }
   setAudioSession(false);
@@ -531,7 +564,7 @@ function start(demo) {
   // Wichtig: zuerst "ambient", damit laufende Musik beim Start NICHT beendet wird.
   setAudioSession(false);
   const unlock = utter(' '); unlock.volume = 0; speechSynthesis.speak(unlock); // stumm freischalten
-  try { audioCtx(); } catch {}
+  unlockPlayer();
   $('nowWhere').textContent = demo ? 'Testfahrt durchs Rheintal läuft …' : 'Gute Fahrt! Ich melde mich bei etwas Spannendem.';
   lastStoryEnd = 0; // erste Geschichte darf sofort kommen
   $('start').hidden = true; $('drive').hidden = false;
@@ -598,7 +631,7 @@ $('btnDemo').onclick = () => start(true);
 $('btnStop').onclick = stop;
 $('btnPause').onclick = () => {
   paused = !paused;
-  if (paused) { speechSynthesis.pause(); actx?.suspend?.(); } else { speechSynthesis.resume(); actx?.resume?.(); }
+  if (paused) { speechSynthesis.pause(); player.pause(); } else { speechSynthesis.resume(); if (stopPlayer) player.play().catch(() => {}); }
   $('btnPause').textContent = paused ? 'Weiter' : 'Pause';
 };
 $('btnSkip').onclick = () => { stopSpeech(); if (paused) $('btnPause').click(); };
@@ -611,12 +644,13 @@ $('btnRepeat').onclick = () => {
 // Einstellungen
 $('setTopics').innerHTML = TOPICS.map(t => `<label class="check"><input type="checkbox" value="${t.id}"> ${t.label}</label>`).join('');
 const FIELDS = [['setFreq', 'freq'], ['setLen', 'len'], ['setVoice', 'voice'], ['setRate', 'rate'], ['setKids', 'kids'],
-  ['setMusic', 'music'], ['setVolume', 'volume'], ['setChime', 'chime'], ['setDirection', 'direction'], ['setEffect', 'effect']];
+  ['setMusic', 'music'], ['setSilent', 'silent'], ['setVolume', 'volume'], ['setChime', 'chime'], ['setDirection', 'direction'], ['setEffect', 'effect']];
 function fillSettings() {
   for (const [id, key] of FIELDS) { const el = $(id); if (el.type === 'checkbox') el.checked = !!settings[key]; else el.value = settings[key]; }
   for (const cb of $('setTopics').querySelectorAll('input')) cb.checked = settings.topics.includes(cb.value);
   $('setLen').disabled = settings.kids !== '0';
   $('setEffect').disabled = !isPiper(settings.voice);
+  $('setMusic').disabled = !!settings.silent;
   $('lenHint').hidden = settings.kids === '0';
 }
 $('btnSettings').onclick = () => { loadVoices(); fillSettings(); $('settings').showModal(); };
