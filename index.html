@@ -57,35 +57,78 @@
 <dialog id="settings">
   <form method="dialog">
     <h3>Einstellungen</h3>
-    <label>Wie oft erzählen?
-      <select id="setFreq">
-        <option value="high">Selten, nur Highlights</option>
-        <option value="mid">Ausgewogen</option>
-        <option value="low">Viel erzählen</option>
-      </select>
-    </label>
-    <label>Länge
-      <select id="setLen">
-        <option value="3">Kurz (ca. 20 Sek.)</option>
-        <option value="5">Mittel (ca. 40 Sek.)</option>
-        <option value="8">Lang (ca. 1 Min.)</option>
-      </select>
-    </label>
-    <label>Stimme
-      <select id="setVoice"></select>
-    </label>
-    <label>Sprechtempo
-      <input id="setRate" type="range" min="0.7" max="1.3" step="0.05">
-    </label>
-    <button type="button" id="btnTestVoice">Stimme testen</button>
+
+    <fieldset>
+      <legend>Erzählen</legend>
+      <label>Wie oft?
+        <select id="setFreq">
+          <option value="high">Selten, nur Highlights</option>
+          <option value="mid">Ausgewogen</option>
+          <option value="low">Viel erzählen</option>
+        </select>
+      </label>
+      <label>Länge
+        <select id="setLen">
+          <option value="3">Kurz (ca. 20 Sek.)</option>
+          <option value="5">Mittel (ca. 40 Sek.)</option>
+          <option value="8">Lang (ca. 1 Min.)</option>
+        </select>
+        <small id="lenHint" class="hint" hidden>Im Kindermodus richtet sich die Länge nach dem Alter.</small>
+      </label>
+      <label class="check"><input type="checkbox" id="setDirection"> Richtung und Entfernung ansagen („Rechts von dir, etwa 2 km …“)</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Themen</legend>
+      <div id="setTopics"></div>
+      <small class="hint">Nichts angehakt heißt: alle Themen.</small>
+    </fieldset>
+
+    <fieldset>
+      <legend>Für Kinder</legend>
+      <label>Kindermodus
+        <select id="setKids">
+          <option value="0">Aus</option>
+          <option value="4-6">4–6 Jahre</option>
+          <option value="7-9">7–9 Jahre</option>
+          <option value="10-13">10–13 Jahre</option>
+        </select>
+      </label>
+      <small class="hint">Kürzer, langsamer, „Schau mal nach rechts!“, bevorzugt Burgen, Tiere, Berge &amp; Co. Texte kommen, wenn vorhanden, aus dem Kinderlexikon Klexikon bzw. MiniKlexikon, sonst aus Wikipedia.</small>
+    </fieldset>
+
+    <fieldset>
+      <legend>Ton &amp; Musik</legend>
+      <label>Wenn Musik oder Podcast läuft
+        <select id="setMusic">
+          <option value="duck">Musik leiser machen</option>
+          <option value="pause">Musik kurz anhalten</option>
+          <option value="mix">Musik normal weiterlaufen lassen</option>
+        </select>
+        <small class="hint">Bitte einmal ausprobieren: Wie gut das klappt, hängt von iOS und der Musik-App ab.</small>
+      </label>
+      <label class="check"><input type="checkbox" id="setChime"> Kurzer Ton vor jeder Erzählung</label>
+      <label>Lautstärke der Erzählung
+        <input id="setVolume" type="range" min="0.3" max="1" step="0.05">
+      </label>
+      <label>Stimme
+        <select id="setVoice"></select>
+      </label>
+      <label>Sprechtempo
+        <input id="setRate" type="range" min="0.7" max="1.3" step="0.05">
+      </label>
+      <button type="button" id="btnTestVoice">Probe anhören</button>
+      <small class="hint">Bessere Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch → z. B. „Anna (Verbessert)“ laden.</small>
+    </fieldset>
+
     <button type="button" id="btnClearHist" class="ghost">Erzählte Orte vergessen (alles wieder neu)</button>
-    <p class="hint">Bessere Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch → z. B. „Anna (Verbessert)“ laden.</p>
+    <button type="button" id="btnReset" class="ghost">Alle Einstellungen zurücksetzen</button>
     <button value="close" class="big">Fertig</button>
   </form>
 </dialog>
 
 <footer>
-  Texte aus der <a href="https://de.wikipedia.org" target="_blank" rel="noopener">deutschsprachigen Wikipedia</a>, Lizenz <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Nicht während der Fahrt bedienen.
+  Texte aus der <a href="https://de.wikipedia.org" target="_blank" rel="noopener">deutschsprachigen Wikipedia</a> und dem <a href="https://klexikon.zum.de" target="_blank" rel="noopener">Klexikon</a>, Lizenz <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Nicht während der Fahrt bedienen.
 </footer>
 
 <script src="app.js"></script>

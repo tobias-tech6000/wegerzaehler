@@ -1,7 +1,8 @@
-// Wegerzähler – erzählt beim Fahren über Orte in der Nähe (Quelle: Wikipedia).
+// Wegerzähler – erzählt beim Fahren über Orte in der Nähe (Quelle: Wikipedia, für Kinder: Klexikon / MiniKlexikon).
 'use strict';
 {
 const WIKI = 'https://de.wikipedia.org/w/api.php';
+const KIDS_WIKI = { klexikon: 'https://klexikon.zum.de/api.php', mini: 'https://miniklexikon.zum.de/api.php' };
 const $ = id => document.getElementById(id);
 
 // ---------- Einstellungen ----------
@@ -11,7 +12,27 @@ const FREQ = {
   mid:  { minViews: 20, gap: 180 },
   low:  { minViews: 5,  gap: 60 },
 };
-const settings = Object.assign({ freq: 'high', len: '5', voice: '', rate: '1' }, load('settings', {}));
+const TOPICS = [
+  { id: 'orte',   label: 'Städte & Dörfer' },
+  { id: 'gesch',  label: 'Geschichte (Burgen, Klöster, Römer …)' },
+  { id: 'natur',  label: 'Natur & Landschaft' },
+  { id: 'technik',label: 'Technik & Bauwerke' },
+  { id: 'kultur', label: 'Kultur, Kirchen & Museen' },
+  { id: 'sonst',  label: 'Sonstiges & Kurioses' },
+];
+// Kinder: Alter -> Satzanzahl, Tempo, Quelle
+const KIDS = {
+  '0':    null,
+  '4-6':  { sentences: 2, rate: 0.9, src: ['mini', 'klexikon'], intro: true },
+  '7-9':  { sentences: 3, rate: 0.95, src: ['klexikon', 'mini'], intro: true },
+  '10-13':{ sentences: 4, rate: 1, src: ['klexikon'], intro: false },
+};
+const DEFAULTS = {
+  freq: 'high', len: '5', voice: '', rate: '1',
+  topics: TOPICS.map(t => t.id), kids: '0',
+  music: 'duck', chime: true, volume: '1', direction: true,
+};
+const settings = Object.assign({}, DEFAULTS, load('settings', {}));
 function load(k, d) { try { return JSON.parse(localStorage.getItem('wz.' + k)) ?? d; } catch { return d; } }
 function save(k, v) { try { localStorage.setItem('wz.' + k, JSON.stringify(v)); } catch {} }
 
@@ -49,16 +70,16 @@ let watchId = null, simTimer = null, simFactor = 1, wakeLock = null, tickTimer =
 const now = () => Date.now();
 
 // ---------- Wikipedia ----------
-async function wiki(params) {
-  const u = new URL(WIKI);
+async function wiki(params, base = WIKI) {
+  const u = new URL(base);
   for (const [k, v] of Object.entries({ action: 'query', format: 'json', formatversion: 2, origin: '*', ...params }))
     u.searchParams.set(k, v);
   const r = await fetch(u);
-  if (!r.ok) throw new Error('Wikipedia ' + r.status);
+  if (!r.ok) throw new Error('Wiki ' + r.status);
   return r.json();
 }
 
-// Typen aus den Wikipedia-Koordinaten: was lohnt sich, wie weit "reicht" es
+// Typen aus den Wikipedia-Koordinaten: Gewicht und wie weit ein Ort "reicht"
 const TYPE = {
   landmark: { w: 1.6, reach: 3000 },
   city:     { w: 1.2, reach: 4000 },
@@ -76,31 +97,76 @@ const TYPE = {
 };
 const typeInfo = t => TYPE[t] || { w: 0.9, reach: 2000 };
 
+// Themen erkennen: aus Koordinaten-Typ, Kurzbeschreibung und Kategorien des Artikels
+const RX = {
+  orte:    /\b(stadt|gemeinde|ortsteil|ortschaft|dorf|stadtteil|ort im|ort in|kreisstadt|hansestadt|großstadt|kleinstadt|marktgemeinde)\b/i,
+  gesch:   /burg|schloss|ruine|festung|kastell|limes|römisch|römer|kelt|mittelalter|kloster|abtei|schlacht|denkmal|gedenk|historisch|ausgrabung|wüstung|stadtmauer|archäolog|hügelgrab|welterbe|zollburg|pfalz\b|stift\b/i,
+  natur:   /\bberg\b|gebirge|fluss|\bsee\b|talsperre|stausee|\bwald\b|naturschutz|naturdenkmal|\btal\b|felsen|wasserfall|insel|höhle|schlucht|gipfel|moor|heide|nationalpark|naturpark|vulkan|\bmaar\b|quelle|aussichtspunkt|geotop|nebenfluss|mittelgebirge/i,
+  technik: /brücke|tunnel|kraftwerk|staumauer|\bturm\b|fernmeldeturm|sendeturm|windpark|viadukt|bahnstrecke|eisenbahn|bergwerk|zeche|hafen|schleuse|kanal|flughafen|industrie|fabrik|autobahn|seilbahn|leuchtturm|mühle|werft/i,
+  kultur:  /kirche|kapelle|dom\b|münster|kathedrale|synagoge|moschee|museum|theater|kunst|wallfahrt|basilika|festspiel|bibliothek/i,
+};
+const KID_RX = /burg|schloss|ritter|zoo|tierpark|wildpark|freizeitpark|erlebnis|\bberg\b|\bsee\b|höhle|wasserfall|turm|brücke|dinosaur|märchen|sage|bergwerk|museum|leuchtturm|vulkan|insel|seilbahn|römer|kastell|piraten|bauernhof|spielplatz|\bburgruine\b/i;
+function topicsOf(pl) {
+  const txt = `${pl.title} ${pl.desc} ${pl.cats}`;
+  const t = new Set();
+  for (const k in RX) if (RX[k].test(txt)) t.add(k);
+  if (pl.type === 'city' || pl.type === 'adm3rd') t.add('orte');
+  if (['mountain', 'waterbody', 'river', 'isle', 'glacier', 'forest'].includes(pl.type)) t.add('natur');
+  if (!t.size) t.add('sonst');
+  return t;
+}
+
 async function fetchAround(p) {
   fetching = true;
   try {
     const data = await wiki({
       generator: 'geosearch', ggscoord: `${p.lat.toFixed(5)}|${p.lon.toFixed(5)}`,
       ggsradius: 10000, ggslimit: 50,
-      prop: 'coordinates|pageviews|description', coprop: 'type|dim', colimit: 'max', pvipdays: 30,
+      prop: 'coordinates|pageviews|description|categories', coprop: 'type|dim', colimit: 'max', pvipdays: 30,
+      clshow: '!hidden', cllimit: 'max',
     });
     for (const pg of data.query?.pages || []) {
       if (places.has(pg.pageid) || !pg.coordinates?.length) continue;
       const c = pg.coordinates[0];
       const views = Object.values(pg.pageviews || {}).filter(v => v != null);
       const avg = views.length ? views.reduce((a, b) => a + b, 0) / views.length : 0;
-      places.set(pg.pageid, { id: pg.pageid, title: pg.title, desc: pg.description || '', lat: c.lat, lon: c.lon, type: c.type || '', views: avg });
+      const pl = {
+        id: pg.pageid, title: pg.title, desc: pg.description || '', lat: c.lat, lon: c.lon, type: c.type || '', views: avg,
+        cats: (pg.categories || []).map(x => x.title.replace(/^Kategorie:/, '')).join(' | '),
+      };
+      pl.topics = topicsOf(pl);
+      pl.kid = KID_RX.test(`${pl.title} ${pl.desc} ${pl.cats}`);
+      places.set(pg.pageid, pl);
     }
     lastFetchPos = p; lastFetchTime = now();
   } catch (e) {
-    console.warn(e); lastFetchTime = now() - 60e3; // in 30 s erneut versuchen
+    console.warn(e); lastFetchTime = now() - 60e3; // gleich erneut versuchen
   } finally { fetching = false; }
 }
 
-async function fetchExtract(place) {
-  const data = await wiki({ prop: 'extracts', exintro: 1, explaintext: 1, exsentences: settings.len, redirects: 1, pageids: place.id });
+async function fetchExtract(place, sentences) {
+  const data = await wiki({ prop: 'extracts', exintro: 1, explaintext: 1, exsentences: sentences, redirects: 1, pageids: place.id });
   return clean(data.query?.pages?.[0]?.extract || '');
 }
+// Kinderlexikon: gleicher Titel (ohne Klammerzusatz) im Klexikon / MiniKlexikon?
+async function fetchKidsText(place, src, sentences) {
+  const title = place.title.replace(/\s*\(.*\)$/, '');
+  for (const s of src) {
+    try {
+      const d = await wiki({ action: 'parse', page: title, prop: 'text', section: 0, redirects: 1, disabletoc: 1 }, KIDS_WIKI[s]);
+      const html = d.parse?.text;
+      if (!html) continue;
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      doc.querySelectorAll('table, figure, .thumb, sup, style, .mw-editsection').forEach(e => e.remove());
+      const text = [...doc.querySelectorAll('p')].map(p => p.textContent).join(' ');
+      const out = firstSentences(clean(text), sentences);
+      if (out.length > 40) return out;
+    } catch (e) { /* nicht vorhanden oder nicht erreichbar: weiter */ }
+  }
+  return '';
+}
+function firstSentences(t, n) { return splitSentences(t).slice(0, n).join(' '); }
+function splitSentences(t) { return t.split(/(?<=[a-zäöüß0-9]{3}[.!?])\s+(?=[A-ZÄÖÜ„"])/).filter(Boolean); }
 function clean(t) {
   let s = t, prev;
   do { prev = s; s = s.replace(/\s*\([^()]*\)/g, ''); } while (s !== prev); // Klammern (Aussprache, Lebensdaten…) entfernen
@@ -108,14 +174,18 @@ function clean(t) {
 }
 
 // ---------- Auswahl: was wird als Nächstes erzählt? ----------
+function eligible(pl) {
+  const f = FREQ[settings.freq];
+  if (told[pl.id] || pl.views < f.minViews || !typeInfo(pl.type).reach) return false;
+  return [...pl.topics].some(t => settings.topics.includes(t));
+}
 function pick() {
   if (!pos) return null;
-  const f = FREQ[settings.freq];
+  const kids = KIDS[settings.kids];
   let best = null;
   for (const pl of places.values()) {
-    if (told[pl.id] || pl.views < f.minViews) continue;
+    if (!eligible(pl)) continue;
     const ti = typeInfo(pl.type);
-    if (!ti.reach) continue;
     const d = dist(pos, pl);
     const reach = ti.reach * (speed > 25 ? 1.3 : 1); // Autobahn: etwas früher
     if (d > reach) continue;
@@ -124,17 +194,49 @@ function pick() {
       rel = relAngle(heading, bearing(pos, pl));
       if (Math.abs(rel) > 110) continue; // liegt hinter uns
     }
-    const score = Math.log10(pl.views + 1) * ti.w * (1 - d / (reach * 1.5));
+    let score = Math.log10(pl.views + 1) * ti.w * (1 - d / (reach * 1.5));
+    if (kids && pl.kid) score *= 1.6;
     if (!best || score > best.score) best = { pl, d, rel, score };
   }
   return best;
 }
 
 function whereText(d, rel) {
+  const kids = KIDS[settings.kids];
   const km = d < 900 ? 'ganz in der Nähe' : `etwa ${Math.round(d / 1000)} Kilometer entfernt`;
-  if (heading == null || d < 300) return `Hier, ${km === 'ganz in der Nähe' ? 'direkt bei dir' : km}`;
+  if (heading == null || d < 300) return kids?.intro ? 'Schau mal, hier ganz nah' : 'Ganz in der Nähe';
+  if (kids?.intro) {
+    if (Math.abs(rel) < 25) return 'Schau mal nach vorne';
+    return `Schau mal nach ${rel > 0 ? 'rechts' : 'links'}`;
+  }
   if (Math.abs(rel) < 25) return `Vor dir, ${km}`;
   return `${rel > 0 ? 'Rechts' : 'Links'} von dir, ${km}`;
+}
+
+// ---------- Ton & Musik ----------
+// Safari (iOS 17+) kennt navigator.audioSession: damit sagt die Seite dem iPhone,
+// wie andere Audio-Apps (Spotify …) reagieren sollen.
+const SESSION = { duck: 'transient', pause: 'transient-solo', mix: 'ambient' };
+function setAudioSession(active) {
+  try { if (navigator.audioSession) navigator.audioSession.type = active ? SESSION[settings.music] : 'auto'; } catch {}
+}
+let actx = null;
+function chime() {
+  if (!settings.chime) return Promise.resolve();
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    actx.resume?.();
+    const t0 = actx.currentTime + 0.05;
+    [[880, 0], [1318.5, 0.18]].forEach(([f, dt]) => {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t0 + dt);
+      g.gain.linearRampToValueAtTime(0.25 * +settings.volume, t0 + dt + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dt + 0.6);
+      o.connect(g).connect(actx.destination); o.start(t0 + dt); o.stop(t0 + dt + 0.65);
+    });
+  } catch {}
+  return new Promise(r => setTimeout(r, 800));
 }
 
 // ---------- Sprechen ----------
@@ -153,22 +255,27 @@ function loadVoices() {
 }
 speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
 
+function utter(text) {
+  const u = new SpeechSynthesisUtterance(text);
+  const v = voices.find(x => x.voiceURI === settings.voice) || voices[0];
+  u.lang = 'de-DE'; if (v) u.voice = v;
+  u.rate = +settings.rate * (KIDS[settings.kids]?.rate || 1);
+  u.volume = +settings.volume;
+  return u;
+}
 function speak(text) {
-  // In Sätze teilen: lange Texte brechen auf manchen Geräten sonst ab.
-  // Nur nach echten Satzenden trennen (nicht nach "St." oder "Jh."), dann zu Stücken von ca. 200 Zeichen bündeln.
+  // In Stücke von ca. 200 Zeichen an Satzgrenzen teilen: lange Texte brechen auf manchen Geräten sonst ab.
   const parts = [];
-  for (const sent of text.split(/(?<=[a-zäöüß0-9]{3}[.!?])\s+(?=[A-ZÄÖÜ„"])/)) {
-    if (parts.length && parts[parts.length - 1].length + sent.length < 200) parts[parts.length - 1] += ' ' + sent;
-    else parts.push(sent);
+  for (const s of splitSentences(text)) {
+    if (parts.length && parts[parts.length - 1].length + s.length < 200) parts[parts.length - 1] += ' ' + s;
+    else parts.push(s);
   }
   return new Promise(res => {
     speechSynthesis.cancel(); endSpeech?.();
     endSpeech = () => { endSpeech = null; res(); };
     const done = () => endSpeech?.();
-    const v = voices.find(x => x.voiceURI === settings.voice) || voices[0];
     parts.forEach((p, i) => {
-      const u = new SpeechSynthesisUtterance(p.trim());
-      u.lang = 'de-DE'; if (v) u.voice = v; u.rate = +settings.rate;
+      const u = utter(p.trim());
       if (i === parts.length - 1) { u.onend = done; u.onerror = done; }
       speechSynthesis.speak(u);
     });
@@ -178,15 +285,24 @@ function speak(text) {
 async function tell(c) {
   speaking = true;
   told[c.pl.id] = now(); save('told', told);
-  const where = whereText(c.d, c.rel);
+  const kids = KIDS[settings.kids];
+  const where = settings.direction ? whereText(c.d, c.rel) : '';
   try {
-    const text = await fetchExtract(c.pl);
+    let text = '', source = 'Wikipedia';
+    if (kids) {
+      text = await fetchKidsText(c.pl, kids.src, kids.sentences);
+      if (text) source = 'Klexikon';
+    }
+    if (!text) text = await fetchExtract(c.pl, kids ? kids.sentences : settings.len);
     if (!text) { speaking = false; return; }
-    current = { where, title: c.pl.title, text };
+    current = { where, title: c.pl.title, text, source };
     show(current);
-    addLog(c.pl, where);
-    await speak(`${where}: ${c.pl.title}. ${text}`);
+    addLog(c.pl, source);
+    setAudioSession(true);
+    await chime();
+    await speak(`${where ? where + ': ' : ''}${c.pl.title}. ${text}`);
   } catch (e) { console.warn(e); }
+  setAudioSession(false);
   speaking = false;
   lastStoryEnd = now();
 }
@@ -203,9 +319,8 @@ function tick() {
   if (c) tell(c);
 }
 function countNear() {
-  const f = FREQ[settings.freq];
   let n = 0;
-  for (const pl of places.values()) if (!told[pl.id] && pl.views >= f.minViews && dist(pos, pl) < 10000) n++;
+  for (const pl of places.values()) if (eligible(pl) && dist(pos, pl) < 10000) n++;
   return n;
 }
 
@@ -230,13 +345,11 @@ function onPosError(e) {
 function setPill(id, txt, ok) { const el = $(id); el.textContent = txt; el.className = 'pill ' + (ok ? 'ok' : 'bad'); }
 
 // ---------- Start/Stopp ----------
-async function start(demo) {
-  // Sprachausgabe auf iOS freischalten (muss im Klick passieren)
+function start(demo) {
+  // Sprachausgabe und Ton auf iOS freischalten (muss im Klick passieren)
   loadVoices();
-  const hello = new SpeechSynthesisUtterance(demo ? 'Testfahrt durchs Rheintal. Los geht’s.' : 'Gute Fahrt. Ich melde mich, wenn wir an etwas Spannendem vorbeikommen.');
-  hello.lang = 'de-DE'; const v = voices.find(x => x.voiceURI === settings.voice) || voices[0]; if (v) hello.voice = v;
-  hello.rate = +settings.rate;
-  speechSynthesis.speak(hello);
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume?.(); } catch {}
+  speechSynthesis.speak(utter(demo ? 'Testfahrt durchs Rheintal. Los geht’s.' : 'Gute Fahrt. Ich melde mich, wenn wir an etwas Spannendem vorbeikommen.'));
   lastStoryEnd = 0; // erste Geschichte darf sofort kommen
   $('start').hidden = true; $('drive').hidden = false;
   keepAwake();
@@ -249,7 +362,8 @@ async function start(demo) {
 function stop() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   clearInterval(simTimer); clearInterval(tickTimer); watchId = simTimer = tickTimer = null; simFactor = 1;
-  speechSynthesis.cancel(); speaking = false; paused = false; $('btnPause').textContent = 'Pause';
+  speechSynthesis.cancel(); endSpeech?.(); speaking = false; paused = false; $('btnPause').textContent = 'Pause';
+  setAudioSession(false);
   wakeLock?.release?.(); wakeLock = null;
   pos = heading = lastFix = lastFetchPos = null; speed = 0; places.clear();
   $('drive').hidden = true; $('start').hidden = false;
@@ -269,7 +383,6 @@ function startSim() {
   simFactor = 6; // läuft 6× schneller als echt
   const kmh = 80, stepS = 1;
   let seg = 0, along = 0;
-  setPill('stGps', 'Testfahrt', true);
   simTimer = setInterval(() => {
     along += kmh / 3.6 * stepS * simFactor;
     while (seg < DEMO.length - 1 && along > dist(DEMO[seg], DEMO[seg + 1])) { along -= dist(DEMO[seg], DEMO[seg + 1]); seg++; }
@@ -282,13 +395,13 @@ function startSim() {
 
 // ---------- Anzeige ----------
 function show(c) { $('nowWhere').textContent = c.where; $('nowTitle').textContent = c.title; $('nowText').textContent = c.text; }
-function addLog(pl, where) {
+function addLog(pl, source) {
   $('logWrap').hidden = false;
   const li = document.createElement('li');
   const a = document.createElement('a');
   a.href = 'https://de.wikipedia.org/?curid=' + pl.id; a.target = '_blank'; a.rel = 'noopener'; a.textContent = pl.title;
   const s = document.createElement('small');
-  s.textContent = ' · ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + (pl.desc ? ' · ' + pl.desc : '');
+  s.textContent = ' · ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + (pl.desc ? ' · ' + pl.desc : '') + (source !== 'Wikipedia' ? ' · aus dem ' + source : '');
   li.append(a, s);
   $('log').prepend(li);
 }
@@ -305,20 +418,39 @@ $('btnPause').onclick = () => {
 $('btnSkip').onclick = () => { speechSynthesis.cancel(); endSpeech?.(); if (paused) $('btnPause').click(); };
 $('btnRepeat').onclick = () => {
   if (!current || speaking) return;
-  speaking = true;
-  speak(`${current.title}. ${current.text}`).then(() => { speaking = false; lastStoryEnd = now(); });
+  speaking = true; setAudioSession(true);
+  speak(`${current.title}. ${current.text}`).then(() => { speaking = false; setAudioSession(false); lastStoryEnd = now(); });
 };
 
-$('btnSettings').onclick = () => {
-  loadVoices();
-  $('setFreq').value = settings.freq; $('setLen').value = settings.len; $('setRate').value = settings.rate;
-  $('settings').showModal();
+// Einstellungen
+$('setTopics').innerHTML = TOPICS.map(t => `<label class="check"><input type="checkbox" value="${t.id}"> ${t.label}</label>`).join('');
+const FIELDS = [['setFreq', 'freq'], ['setLen', 'len'], ['setVoice', 'voice'], ['setRate', 'rate'], ['setKids', 'kids'],
+  ['setMusic', 'music'], ['setVolume', 'volume'], ['setChime', 'chime'], ['setDirection', 'direction']];
+function fillSettings() {
+  for (const [id, key] of FIELDS) { const el = $(id); if (el.type === 'checkbox') el.checked = !!settings[key]; else el.value = settings[key]; }
+  for (const cb of $('setTopics').querySelectorAll('input')) cb.checked = settings.topics.includes(cb.value);
+  $('setLen').disabled = settings.kids !== '0';
+  $('lenHint').hidden = settings.kids === '0';
+}
+$('btnSettings').onclick = () => { loadVoices(); fillSettings(); $('settings').showModal(); };
+for (const [id, key] of FIELDS)
+  $(id).addEventListener('change', e => {
+    settings[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    save('settings', settings); fillSettings();
+  });
+$('setTopics').addEventListener('change', () => {
+  const sel = [...$('setTopics').querySelectorAll('input:checked')].map(c => c.value);
+  settings.topics = sel.length ? sel : DEFAULTS.topics; // nichts gewählt = alles
+  save('settings', settings);
+});
+$('btnTestVoice').onclick = async () => {
+  setAudioSession(true); await chime();
+  await speak(KIDS[settings.kids] ? 'Schau mal nach rechts! Da oben auf dem Berg steht eine echte Ritterburg.' : 'So klinge ich. Rechts von dir, etwa 2 Kilometer entfernt: die Burg Rheinfels.');
+  setAudioSession(false);
 };
-for (const [id, key] of [['setFreq', 'freq'], ['setLen', 'len'], ['setVoice', 'voice'], ['setRate', 'rate']])
-  $(id).addEventListener('change', e => { settings[key] = e.target.value; save('settings', settings); });
-$('btnTestVoice').onclick = () => speak('So klinge ich. Gleich rechts liegt die Burg Rheinfels.');
 $('btnClearHist').onclick = () => { told = {}; save('told', told); $('btnClearHist').textContent = 'Erledigt'; };
+$('btnReset').onclick = () => { Object.assign(settings, DEFAULTS, { topics: [...DEFAULTS.topics] }); save('settings', settings); loadVoices(); fillSettings(); };
 
 // Für Tests
-window.__wz = { places, pick, clean, get state() { return { pos, heading, speed, speaking }; } };
+window.__wz = { places, pick, clean, topicsOf, settings, get state() { return { pos, heading, speed, speaking }; } };
 }

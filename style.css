@@ -43,3 +43,10 @@ dialog select,dialog input{display:block;width:100%;margin-top:4px;background:va
 dialog button{width:100%;margin-top:8px}
 footer{color:var(--mute);font-size:13px;padding:8px 0 24px}
 footer a{color:var(--mute)}
+fieldset{border:0;border-top:1px solid var(--line);padding:12px 0 4px;margin:0 0 6px}
+legend{color:var(--accent);font-weight:700;padding-right:8px}
+dialog label.check{display:flex;gap:10px;align-items:flex-start;color:var(--ink);margin-bottom:10px}
+dialog label.check input{width:22px;height:22px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
+dialog small.hint{display:block;margin-top:4px}
+dialog{max-height:90vh;overflow:auto}
+[hidden]{display:none!important}
