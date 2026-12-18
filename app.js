@@ -30,7 +30,7 @@ const KIDS = {
 const DEFAULTS = {
   freq: 'high', len: '5', voice: 'piper:thorsten', rate: '1',
   topics: TOPICS.map(t => t.id), kids: '0',
-  music: 'duck', chime: true, volume: '1', direction: true,
+  music: 'duck', chime: true, volume: '1', direction: true, effect: 'none',
 };
 const settings = Object.assign({}, DEFAULTS, load('settings', {}));
 if (settings.voiceV !== 2) { settings.voice = 'piper:thorsten'; settings.voiceV = 2; save('settings', settings); } // neue Stimme als Standard
@@ -40,9 +40,13 @@ const PIPER_VOICES = [ // Name, Anzeige, ungefähre Größe beim ersten Laden
   ['kerstin', 'Kerstin – weiblich'],
   ['ramona', 'Ramona – weiblich'],
   ['eva', 'Eva – weiblich, klein und schnell'],
+  ['emotional:amused', 'Thorsten amüsiert – lustig für Kinder'],
+  ['emotional:surprised', 'Thorsten überrascht – staunend'],
+  ['emotional:whisper', 'Thorsten flüstert – geheimnisvoll'],
 ];
 const isPiper = v => v.startsWith('piper');
 const piperName = () => settings.voice.split(':')[1] || 'thorsten';
+const piperSpeaker = () => settings.voice.split(':')[2] || null;
 function load(k, d) { try { return JSON.parse(localStorage.getItem('wz.' + k)) ?? d; } catch { return d; } }
 function save(k, v) { try { localStorage.setItem('wz.' + k, JSON.stringify(v)); } catch {} }
 
@@ -308,7 +312,7 @@ const speechRate = () => +settings.rate * (KIDS[settings.kids]?.rate || 1);
 function speak(text) {
   stopSpeech();
   if (isPiper(settings.voice)) {
-    if (piperReady[piperName()]) return speakPiper(text);
+    if (piperReady[piperName()] && fx.connect) return speakPiper(text);
     loadPiper(); // läuft noch: diesmal mit iPhone-Stimme
   }
   return speakApple(text);
@@ -350,14 +354,15 @@ function speakPiper(text) {
       const gain = ctx.createGain(); gain.gain.value = +settings.volume; gain.connect(ctx.destination);
       for (const p of parts) {
         let a;
-        try { a = await piper.synth(p, speechRate(), piperName()); } catch (e) { console.warn(e); continue; }
+        const pitch = fx.EFFECTS[settings.effect]?.pitch || 1;
+        try { a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker()); } catch (e) { console.warn(e); continue; }
         if (cancelled) return;
         const buf = ctx.createBuffer(1, a.samples.length, a.sampleRate);
         buf.copyToChannel(a.samples, 0);
-        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(gain);
+        const src = fx.connect(ctx, buf, settings.effect, gain);
         t = Math.max(t, ctx.currentTime + 0.05);
         src.start(t); sources.push(src);
-        t += buf.duration + 0.25; // kleine Pause zwischen Sätzen
+        t += fx.playDuration(buf, settings.effect) + 0.25; // kleine Pause zwischen Sätzen
       }
       if (cancelled) return;
       const last = sources[sources.length - 1];
@@ -371,7 +376,8 @@ function speakPiper(text) {
 }
 
 // Stimme im Hintergrund laden (einmalig ca. 90 MB, danach auf dem Gerät gespeichert)
-let piper = null, piperModule = null;
+let piper = null, piperModule = null, fx = { EFFECTS: { none: { pitch: 1 } }, connect: null, playDuration: b => b.duration };
+import('./effects.js').then(m => { fx = m; }).catch(() => {});
 const piperReady = {};
 function loadPiper() {
   const name = piperName();
@@ -380,7 +386,7 @@ function loadPiper() {
     piper = m;
     m.onProgress(p => {
       const el = $('stVoice'), st = $('voiceStatus');
-      const n = p.voice ? p.voice[0].toUpperCase() + p.voice.slice(1) : label;
+      const n = p.voice === 'emotional' ? 'Thorsten emotional' : p.voice ? p.voice[0].toUpperCase() + p.voice.slice(1) : label;
       let txt = '', ok = true;
       if (p.state === 'loading') txt = `Stimme ${n} lädt ${Math.min(99, Math.round(100 * p.loaded / p.total))} %`;
       else if (p.state === 'ready') txt = `Stimme ${n} bereit`;
@@ -541,11 +547,12 @@ $('btnRepeat').onclick = () => {
 // Einstellungen
 $('setTopics').innerHTML = TOPICS.map(t => `<label class="check"><input type="checkbox" value="${t.id}"> ${t.label}</label>`).join('');
 const FIELDS = [['setFreq', 'freq'], ['setLen', 'len'], ['setVoice', 'voice'], ['setRate', 'rate'], ['setKids', 'kids'],
-  ['setMusic', 'music'], ['setVolume', 'volume'], ['setChime', 'chime'], ['setDirection', 'direction']];
+  ['setMusic', 'music'], ['setVolume', 'volume'], ['setChime', 'chime'], ['setDirection', 'direction'], ['setEffect', 'effect']];
 function fillSettings() {
   for (const [id, key] of FIELDS) { const el = $(id); if (el.type === 'checkbox') el.checked = !!settings[key]; else el.value = settings[key]; }
   for (const cb of $('setTopics').querySelectorAll('input')) cb.checked = settings.topics.includes(cb.value);
   $('setLen').disabled = settings.kids !== '0';
+  $('setEffect').disabled = !isPiper(settings.voice);
   $('lenHint').hidden = settings.kids === '0';
 }
 $('btnSettings').onclick = () => { loadVoices(); fillSettings(); $('settings').showModal(); };

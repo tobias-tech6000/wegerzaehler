@@ -6,6 +6,7 @@ export const VOICES = {
   kerstin:  { file: 'de_DE-kerstin-low',     label: 'Kerstin (weiblich)',  size: 63.1e6 },
   ramona:   { file: 'de_DE-ramona-low',      label: 'Ramona (weiblich)',   size: 63.1e6 },
   eva:      { file: 'de_DE-eva_k-x_low',     label: 'Eva (weiblich)',      size: 20.6e6 },
+  emotional:{ file: 'de_DE-thorsten_emotional-medium', label: 'Thorsten emotional', size: 76.7e6 },
 };
 const CACHE = 'wz-voice-v1';
 
@@ -108,7 +109,7 @@ export function load(voice = currentVoice) {
 }
 
 // Text -> { samples: Float32Array, sampleRate }
-export async function synth(text, rate = 1, voice = currentVoice) {
+export async function synth(text, rate = 1, voice = currentVoice, speaker = null) {
   const { session, cfg } = await load(voice);
   const { ort, phonemize } = await loadBase();
   const ids = toIds((await phonemize(text, cfg.espeak.voice)).phonemes, cfg.phoneme_id_map);
@@ -118,7 +119,8 @@ export async function synth(text, rate = 1, voice = currentVoice) {
     input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)]), [1]),
     scales: new ort.Tensor('float32', Float32Array.from([inf.noise_scale, inf.length_scale / rate, inf.noise_w]), [3]),
   };
-  if (Object.keys(cfg.speaker_id_map || {}).length) feeds.sid = new ort.Tensor('int64', BigInt64Array.from([0n]), [1]);
+  const spk = cfg.speaker_id_map || {};
+  if (Object.keys(spk).length) feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(spk[speaker] ?? spk.neutral ?? 0)]), [1]);
   const { output } = await session.run(feeds);
   return { samples: output.data, sampleRate: cfg.audio.sample_rate };
 }
