@@ -368,7 +368,7 @@ function loadPiper() {
     m.onProgress(p => {
       const el = $('stVoice'), st = $('voiceStatus');
       let txt = '', ok = true;
-      if (p.state === 'loading') txt = `Stimme lädt ${Math.round(100 * p.loaded / p.total)} %`;
+      if (p.state === 'loading') txt = `Stimme lädt ${Math.min(99, Math.round(100 * p.loaded / p.total))} %`;
       else if (p.state === 'ready') txt = 'Stimme Thorsten bereit';
       else if (p.state === 'error') { txt = 'Stimme konnte nicht laden – iPhone-Stimme aktiv'; ok = false; }
       el.hidden = !txt || p.state === 'ready'; setPill('stVoice', txt, ok);
