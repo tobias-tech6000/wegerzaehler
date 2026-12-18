@@ -63,7 +63,7 @@ const relAngle = (h, b) => ((b - h + 540) % 360) - 180; // -180..180, negativ = 
 
 // ---------- Zustand ----------
 let pos = null, heading = null, speed = 0, lastFix = null;
-let lastFetchPos = null, lastFetchTime = 0, fetching = false;
+let lastFetchPos = null, lastFetchTime = 0, fetching = false, fetchFails = 0, fetchError = '';
 const places = new Map(); // pageid -> Ort
 let lastStoryEnd = 0, speaking = false, paused = false, current = null;
 let watchId = null, simTimer = null, simFactor = 1, wakeLock = null, tickTimer = null;
@@ -138,9 +138,12 @@ async function fetchAround(p) {
       pl.kid = KID_RX.test(`${pl.title} ${pl.desc} ${pl.cats}`);
       places.set(pg.pageid, pl);
     }
-    lastFetchPos = p; lastFetchTime = now();
+    lastFetchPos = p; lastFetchTime = now(); fetchFails = 0; fetchError = '';
   } catch (e) {
-    console.warn(e); lastFetchTime = now() - 60e3; // gleich erneut versuchen
+    // Nicht erreichbar oder gebremst: mit wachsender Pause erneut versuchen (30 s, 60 s, … max. 5 Min.)
+    console.warn(e); fetchFails++;
+    fetchError = navigator.onLine === false ? 'Kein Internet' : 'Wikipedia antwortet gerade nicht';
+    lastFetchTime = now() - 5 * 60e3 + Math.min(5 * 60e3, 30e3 * 2 ** (fetchFails - 1));
   } finally { fetching = false; }
 }
 
@@ -312,7 +315,8 @@ function tick() {
   if (!pos) return;
   const ahead = heading != null ? project(pos, heading, Math.min(4000, Math.max(1000, speed * 90))) : pos;
   if (!fetching && (!lastFetchPos || dist(ahead, lastFetchPos) > 2500 || now() - lastFetchTime > 5 * 60e3)) fetchAround(ahead);
-  { const n = countNear(); $('stNear').textContent = `${n} ${n === 1 ? 'Highlight' : 'Highlights'} in der Nähe`; }
+  if (fetchError && !places.size) setPill('stNear', fetchError + ' – neuer Versuch gleich', false);
+  else { const n = countNear(); setPill('stNear', `${n} ${n === 1 ? 'Highlight' : 'Highlights'} in der Nähe`, true); }
   if (speaking || paused) return;
   if ((now() - lastStoryEnd) / 1000 * simFactor < FREQ[settings.freq].gap) return;
   const c = pick();
