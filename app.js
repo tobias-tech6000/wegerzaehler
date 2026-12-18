@@ -314,7 +314,7 @@ function loadVoices() {
   voices.sort((a, b) => b.q.rank - a.q.rank || a.name.localeCompare(b.name));
   const sel = $('setVoice');
   sel.innerHTML = '<optgroup label="Natürliche Stimmen (kostenlos, laufen auf dem iPhone)">' +
-    PIPER_VOICES.map(([id, l]) => `<option value="piper:${id}">${l}</option>`).join('') + '</optgroup><optgroup label="Einfache iPhone-Stimmen" id="appleVoices"></optgroup>';
+    PIPER_VOICES.map(([id, l]) => `<option value="piper:${id}">${l}</option>`).join('') + '</optgroup><optgroup label="iPhone-Stimmen" id="appleVoices"></optgroup>';
   const grp = sel.querySelector('#appleVoices');
   for (const v of voices) {
     const o = document.createElement('option'); o.value = v.voiceURI;
