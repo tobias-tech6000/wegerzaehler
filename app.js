@@ -247,14 +247,31 @@ function chime() {
 
 // ---------- Sprechen ----------
 let voices = [], endSpeech = null;
+// iOS nennt die einfache und die verbesserte Version gleich ("Anna", "Anna") –
+// erkennbar ist die Qualität nur an der internen Kennung (voiceURI).
+function voiceQuality(v) {
+  const id = `${v.voiceURI} ${v.name}`.toLowerCase();
+  if (id.includes('premium')) return { rank: 5, label: 'Premium' };
+  if (id.includes('enhanced') || id.includes('verbessert')) return { rank: 4, label: 'Verbessert' };
+  if (id.includes('siri')) return { rank: 4, label: 'Siri' };
+  if (id.includes('eloquence')) return { rank: 0, label: 'Roboter' };
+  if (id.includes('speech.synthesis') || /grandma|grandpa|oma|opa|bubbles|bells|boing|jester|organ|trinoids|whisper|wobble|zarvox|cellos|bad news|good news|superstar|albert|fred|junior|ralph|kathy/i.test(v.name))
+    return { rank: -1, label: 'Spaßstimme' };
+  if (id.includes('compact')) return { rank: 2, label: 'Einfach' };
+  return { rank: 1, label: '' };
+}
 function loadVoices() {
-  voices = speechSynthesis.getVoices().filter(v => v.lang?.toLowerCase().startsWith('de'));
-  const rank = v => (/premium/i.test(v.name) ? 3 : /verbessert|enhanced/i.test(v.name) ? 2 : 0) + (v.localService ? 0.5 : 0);
-  voices.sort((a, b) => rank(b) - rank(a));
+  const seen = new Set();
+  voices = speechSynthesis.getVoices()
+    .filter(v => v.lang?.toLowerCase().startsWith('de') && !seen.has(v.voiceURI) && seen.add(v.voiceURI))
+    .map(v => Object.assign(v, { q: voiceQuality(v) }));
+  voices.sort((a, b) => b.q.rank - a.q.rank || a.name.localeCompare(b.name));
   const sel = $('setVoice');
   sel.innerHTML = '';
   for (const v of voices) {
-    const o = document.createElement('option'); o.value = v.voiceURI; o.textContent = v.name; sel.append(o);
+    const o = document.createElement('option'); o.value = v.voiceURI;
+    o.textContent = v.name + (v.q.label ? ` (${v.q.label})` : '') + (v.lang !== 'de-DE' ? ` – ${v.lang}` : '');
+    sel.append(o);
   }
   if (!voices.length) { const o = document.createElement('option'); o.textContent = 'Standardstimme'; o.value = ''; sel.append(o); }
   sel.value = settings.voice && voices.some(v => v.voiceURI === settings.voice) ? settings.voice : (voices[0]?.voiceURI || '');
