@@ -55,9 +55,44 @@ const PIPER_VOICES = [ // Name, Anzeige, ungefähre Größe beim ersten Laden
   ['emotional:surprised', 'Thorsten überrascht – staunend'],
   ['emotional:whisper', 'Thorsten flüstert – geheimnisvoll'],
 ];
-const isPiper = v => v.startsWith('piper');
-const piperName = () => settings.voice.split(':')[1] || 'thorsten';
-const piperSpeaker = () => settings.voice.split(':')[2] || null;
+// Google-Stimmen (Chirp 3 HD): klingen fast wie ein Mensch, brauchen Internet und einen Schlüssel
+const GOOGLE_VOICES = [
+  ['Aoede', 'Aoede – weiblich, warm'],
+  ['Kore', 'Kore – weiblich, klar'],
+  ['Leda', 'Leda – weiblich, jung'],
+  ['Zephyr', 'Zephyr – weiblich, hell'],
+  ['Charon', 'Charon – männlich, ruhig'],
+  ['Orus', 'Orus – männlich, kräftig'],
+  ['Fenrir', 'Fenrir – männlich, lebhaft'],
+  ['Puck', 'Puck – männlich, fröhlich (gut für Kinder)'],
+];
+const FREE_CHARS = 950000; // Google: 1 Mio. Zeichen pro Monat kostenlos – wir hören knapp davor auf
+const isGoogle = v => v.startsWith('google:');
+const isPiper = v => v.startsWith('piper') || isGoogle(v); // beide laufen über denselben Abspielweg
+const piperName = () => isGoogle(settings.voice) ? 'thorsten' : settings.voice.split(':')[1] || 'thorsten';
+const piperSpeaker = () => isGoogle(settings.voice) ? null : settings.voice.split(':')[2] || null;
+const gKey = () => (localStorage.getItem('wz.gkey') || '').trim(); // nicht in den Einstellungen, damit er nie in der Diagnose landet
+function gUsage() { const m = new Date().toISOString().slice(0, 7), u = load('gusage', {}); return u.m === m ? u : { m, n: 0 }; }
+function gCount(n) { const u = gUsage(); u.n += n; save('gusage', u); }
+async function googleSynth(text, rate) {
+  const key = gKey();
+  if (!key) throw new Error('kein Google-Schlüssel eingetragen');
+  if (gUsage().n + text.length > FREE_CHARS) throw new Error('Freikontingent für diesen Monat fast aufgebraucht');
+  const body = r => JSON.stringify({ input: { text }, voice: { languageCode: 'de-DE', name: 'de-DE-Chirp3-HD-' + settings.voice.split(':')[1] },
+    audioConfig: Object.assign({ audioEncoding: 'LINEAR16', sampleRateHertz: 24000 }, r !== 1 ? { speakingRate: r } : {}) });
+  const go = r => fetch('https://texttospeech.googleapis.com/v1/text:synthesize?key=' + encodeURIComponent(key),
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body(r), signal: AbortSignal.timeout?.(8000) });
+  let res = await go(rate);
+  if (res.status === 400 && rate !== 1) res = await go(1); // falls die Stimme kein Tempo kann
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Google ${res.status}: ${data.error?.message || res.statusText}`);
+  gCount(text.length);
+  const bin = atob(data.audioContent), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const pcm = new Int16Array(bytes.buffer, 44, (bytes.length - 44) >> 1), samples = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
+  return { samples, sampleRate: 24000 };
+}
 function load(k, d) { try { return JSON.parse(localStorage.getItem('wz.' + k)) ?? d; } catch { return d; } }
 function save(k, v) { try { localStorage.setItem('wz.' + k, JSON.stringify(v)); } catch {} }
 
@@ -313,7 +348,9 @@ function loadVoices() {
     .map(v => Object.assign(v, { q: voiceQuality(v) }));
   voices.sort((a, b) => b.q.rank - a.q.rank || a.name.localeCompare(b.name));
   const sel = $('setVoice');
-  sel.innerHTML = '<optgroup label="Natürliche Stimmen (kostenlos, laufen auf dem iPhone)">' +
+  sel.innerHTML = '<optgroup label="Google-Stimmen (sehr natürlich, brauchen Internet)">' +
+    GOOGLE_VOICES.map(([id, l]) => `<option value="google:${id}">${l}</option>`).join('') + '</optgroup>' +
+    '<optgroup label="Natürliche Stimmen (kostenlos, laufen auf dem iPhone)">' +
     PIPER_VOICES.map(([id, l]) => `<option value="piper:${id}">${l}</option>`).join('') + '</optgroup><optgroup label="iPhone-Stimmen" id="appleVoices"></optgroup>';
   const grp = sel.querySelector('#appleVoices');
   for (const v of voices) {
@@ -342,12 +379,13 @@ function chunks(text, max) {
   }
   return parts.map(p => p.trim()).filter(Boolean);
 }
-const usingPiper = () => isPiper(settings.voice) && piperReady[piperName()] && !!fx.connect;
+const voiceReady = () => isGoogle(settings.voice) ? (!!gKey() && !!piper) || !!piperReady.thorsten : piperReady[piperName()];
+const usingPiper = () => isPiper(settings.voice) && voiceReady() && !!fx.connect;
 const speechRate = () => +settings.rate * (KIDS[settings.kids]?.rate || 1);
 function speak(text) {
   stopSpeech();
   if (isPiper(settings.voice)) {
-    if (piperReady[piperName()] && fx.connect) return speakPiper(text);
+    if (voiceReady() && fx.connect) return speakPiper(text);
     dlog('Natürliche Stimme noch nicht bereit → iPhone-Stimme');
     loadPiper(); // läuft noch: diesmal mit iPhone-Stimme
   }
@@ -404,7 +442,12 @@ async function speakPiper(text) {
         let a;
         const pitch = fx.EFFECTS[settings.effect]?.pitch || 1;
         const t0 = performance.now();
-        try { a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker()); }
+        try {
+          if (isGoogle(settings.voice)) {
+            try { a = await googleSynth(p, speechRate() / pitch); }
+            catch (e) { dlog('Google-Stimme: ' + e.message + ' → Thorsten'); a = await piper.synth(p, speechRate() / pitch, 'thorsten'); }
+          } else a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker());
+        }
         catch (e) { console.warn(e); dlog('Sprachberechnung fehlgeschlagen: ' + (e.message || e)); continue; }
         dlog(`Satz berechnet: ${(a.samples.length / a.sampleRate).toFixed(1)} s Ton in ${Math.round(performance.now() - t0)} ms, Ton: ${ctx.state}`);
         if (cancelled) return;
@@ -618,6 +661,10 @@ function fillSettings() {
   $('setLen').disabled = settings.kids !== '0';
   $('setEffect').disabled = !isPiper(settings.voice);
   $('lenHint').hidden = settings.kids === '0';
+  $('gBox').hidden = !isGoogle(settings.voice);
+  $('setGKey').value = gKey();
+  const u = gUsage(); $('gUsage').textContent = `Diesen Monat verbraucht: ${u.n.toLocaleString('de-DE')} von 1.000.000 kostenlosen Zeichen.` +
+    (gKey() ? '' : ' Noch kein Schlüssel eingetragen – bis dahin spricht Thorsten.');
 }
 $('btnSettings').onclick = () => { loadVoices(); fillSettings(); $('settings').showModal(); };
 for (const [id, key] of FIELDS)
@@ -626,6 +673,7 @@ for (const [id, key] of FIELDS)
     save('settings', settings); fillSettings();
     if (key === 'voice' && isPiper(settings.voice)) loadPiper();
   });
+$('setGKey').addEventListener('change', e => { localStorage.setItem('wz.gkey', e.target.value.trim()); fillSettings(); dlog('Google-Schlüssel ' + (gKey() ? 'eingetragen' : 'entfernt')); });
 $('setTopics').addEventListener('change', () => {
   const sel = [...$('setTopics').querySelectorAll('input:checked')].map(c => c.value);
   settings.topics = sel.length ? sel : DEFAULTS.topics; // nichts gewählt = alles
