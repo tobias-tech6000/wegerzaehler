@@ -26,6 +26,7 @@
     <p class="lead">Interessantes über Orte, an denen du gerade vorbeifährst, vorgelesen.</p>
     <button id="btnStart" class="big">Fahrt starten</button>
     <button id="btnDemo" class="ghost">Testfahrt durchs Rheintal (ohne Auto)</button>
+    <p class="hint">Vor der ersten Fahrt einmal im WLAN öffnen: Die Stimme (ca. 90 MB) lädt dann automatisch.</p>
     <p class="hint">Tipp: iPhone in die Halterung, ans Ladekabel, App geöffnet lassen. Der Bildschirm bleibt dann an.</p>
   </section>
 
@@ -34,6 +35,7 @@
       <span id="stGps" class="pill">GPS …</span>
       <span id="stSpeed" class="pill">– km/h</span>
       <span id="stNear" class="pill">Suche Orte …</span>
+      <span id="stVoice" class="pill" hidden></span>
     </div>
     <div id="now">
       <p id="nowWhere" class="where">Ich höre zu und melde mich bei etwas Spannendem.</p>
@@ -113,12 +115,13 @@
       </label>
       <label>Stimme
         <select id="setVoice"></select>
+        <small id="voiceStatus" class="hint"></small>
       </label>
       <label>Sprechtempo
         <input id="setRate" type="range" min="0.7" max="1.3" step="0.05">
       </label>
       <button type="button" id="btnTestVoice">Probe anhören</button>
-      <small class="hint">Bessere Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch → z. B. „Anna (Verbessert)“ laden.</small>
+      <small class="hint">„Thorsten“ rechnet direkt auf dem iPhone, kostenlos und ohne Konto. Beim ersten Mal werden einmalig ca. 90 MB geladen (am besten im WLAN), danach bleibt sie gespeichert.</small>
     </fieldset>
 
     <button type="button" id="btnClearHist" class="ghost">Erzählte Orte vergessen (alles wieder neu)</button>

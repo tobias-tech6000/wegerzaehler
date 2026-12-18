@@ -28,11 +28,12 @@ const KIDS = {
   '10-13':{ sentences: 4, rate: 1, src: ['klexikon'], intro: false },
 };
 const DEFAULTS = {
-  freq: 'high', len: '5', voice: '', rate: '1',
+  freq: 'high', len: '5', voice: 'piper', rate: '1',
   topics: TOPICS.map(t => t.id), kids: '0',
   music: 'duck', chime: true, volume: '1', direction: true,
 };
 const settings = Object.assign({}, DEFAULTS, load('settings', {}));
+if (settings.voiceV !== 2) { settings.voice = 'piper'; settings.voiceV = 2; save('settings', settings); } // neue Stimme als Standard
 function load(k, d) { try { return JSON.parse(localStorage.getItem('wz.' + k)) ?? d; } catch { return d; } }
 function save(k, v) { try { localStorage.setItem('wz.' + k, JSON.stringify(v)); } catch {} }
 
@@ -230,8 +231,7 @@ let actx = null;
 function chime() {
   if (!settings.chime) return Promise.resolve();
   try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    actx.resume?.();
+    audioCtx();
     const t0 = actx.currentTime + 0.05;
     [[880, 0], [1318.5, 0.18]].forEach(([f, dt]) => {
       const o = actx.createOscillator(), g = actx.createGain();
@@ -267,14 +267,13 @@ function loadVoices() {
     .map(v => Object.assign(v, { q: voiceQuality(v) }));
   voices.sort((a, b) => b.q.rank - a.q.rank || a.name.localeCompare(b.name));
   const sel = $('setVoice');
-  sel.innerHTML = '';
+  sel.innerHTML = '<option value="piper">Thorsten – natürliche Stimme (empfohlen)</option>';
   for (const v of voices) {
     const o = document.createElement('option'); o.value = v.voiceURI;
-    o.textContent = v.name + (v.q.label ? ` (${v.q.label})` : '') + (v.lang !== 'de-DE' ? ` – ${v.lang}` : '');
+    o.textContent = 'iPhone: ' + v.name + (v.q.label ? ` (${v.q.label})` : '') + (v.lang !== 'de-DE' ? ` – ${v.lang}` : '');
     sel.append(o);
   }
-  if (!voices.length) { const o = document.createElement('option'); o.textContent = 'Standardstimme'; o.value = ''; sel.append(o); }
-  sel.value = settings.voice && voices.some(v => v.voiceURI === settings.voice) ? settings.voice : (voices[0]?.voiceURI || '');
+  sel.value = settings.voice === 'piper' || voices.some(v => v.voiceURI === settings.voice) ? settings.voice : 'piper';
 }
 speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
 
@@ -286,24 +285,100 @@ function utter(text) {
   u.volume = +settings.volume;
   return u;
 }
-function speak(text) {
-  // In Stücke von ca. 200 Zeichen an Satzgrenzen teilen: lange Texte brechen auf manchen Geräten sonst ab.
+function chunks(text, max) {
   const parts = [];
   for (const s of splitSentences(text)) {
-    if (parts.length && parts[parts.length - 1].length + s.length < 200) parts[parts.length - 1] += ' ' + s;
+    if (parts.length && parts[parts.length - 1].length + s.length < max) parts[parts.length - 1] += ' ' + s;
     else parts.push(s);
   }
+  return parts.map(p => p.trim()).filter(Boolean);
+}
+const speechRate = () => +settings.rate * (KIDS[settings.kids]?.rate || 1);
+function speak(text) {
+  stopSpeech();
+  if (settings.voice === 'piper') {
+    if (piper && piper.state() === 'ready') return speakPiper(text);
+    loadPiper(); // läuft noch: diesmal mit iPhone-Stimme
+  }
+  return speakApple(text);
+}
+function stopSpeech() { speechSynthesis.cancel(); endSpeech?.(); }
+
+function speakApple(text) {
+  // In Stücke von ca. 200 Zeichen an Satzgrenzen teilen: lange Texte brechen auf manchen Geräten sonst ab.
+  const parts = chunks(text, 200);
   return new Promise(res => {
-    speechSynthesis.cancel(); endSpeech?.();
     endSpeech = () => { endSpeech = null; res(); };
     const done = () => endSpeech?.();
     parts.forEach((p, i) => {
-      const u = utter(p.trim());
+      const u = utter(p);
       if (i === parts.length - 1) { u.onend = done; u.onerror = done; }
       speechSynthesis.speak(u);
     });
   });
 }
+
+// Thorsten: Satz für Satz berechnen, während der vorige schon läuft.
+function audioCtx() {
+  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended' && !paused) actx.resume?.();
+  return actx;
+}
+function speakPiper(text) {
+  const ctx = audioCtx();
+  const parts = chunks(text, 160);
+  let cancelled = false; const sources = []; let timer = null;
+  return new Promise(res => {
+    endSpeech = () => {
+      endSpeech = null; cancelled = true; clearTimeout(timer);
+      sources.forEach(s => { try { s.stop(); } catch {} });
+      res();
+    };
+    (async () => {
+      let t = ctx.currentTime + 0.05;
+      const gain = ctx.createGain(); gain.gain.value = +settings.volume; gain.connect(ctx.destination);
+      for (const p of parts) {
+        let a;
+        try { a = await piper.synth(p, speechRate()); } catch (e) { console.warn(e); continue; }
+        if (cancelled) return;
+        const buf = ctx.createBuffer(1, a.samples.length, a.sampleRate);
+        buf.copyToChannel(a.samples, 0);
+        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(gain);
+        t = Math.max(t, ctx.currentTime + 0.05);
+        src.start(t); sources.push(src);
+        t += buf.duration + 0.25; // kleine Pause zwischen Sätzen
+      }
+      if (cancelled) return;
+      const last = sources[sources.length - 1];
+      if (!last) return endSpeech?.();
+      last.onended = () => endSpeech?.();
+      // Absicherung, falls "onended" ausbleibt (bei Pause wird neu gewartet)
+      const guard = () => { timer = setTimeout(() => paused ? guard() : endSpeech?.(), Math.max(0, t - ctx.currentTime) * 1000 + 3000); };
+      guard();
+    })();
+  });
+}
+
+// Stimme im Hintergrund laden (einmalig ca. 90 MB, danach auf dem Gerät gespeichert)
+let piper = null, piperLoading = null;
+function loadPiper() {
+  if (piperLoading) return piperLoading;
+  piperLoading = import('./piper.js').then(m => {
+    piper = m;
+    m.onProgress(p => {
+      const el = $('stVoice'), st = $('voiceStatus');
+      let txt = '', ok = true;
+      if (p.state === 'loading') txt = `Stimme lädt ${Math.round(100 * p.loaded / p.total)} %`;
+      else if (p.state === 'ready') txt = 'Stimme Thorsten bereit';
+      else if (p.state === 'error') { txt = 'Stimme konnte nicht laden – iPhone-Stimme aktiv'; ok = false; }
+      el.hidden = !txt || p.state === 'ready'; setPill('stVoice', txt, ok);
+      st.textContent = txt;
+    });
+    return m.load();
+  }).catch(e => { console.warn(e); piperLoading = null; });
+  return piperLoading;
+}
+if (settings.voice === 'piper') loadPiper();
 
 async function tell(c) {
   speaking = true;
@@ -375,6 +450,7 @@ function start(demo) {
   // Wichtig: zuerst "ambient", damit laufende Musik beim Start NICHT beendet wird.
   setAudioSession(false);
   const unlock = utter(' '); unlock.volume = 0; speechSynthesis.speak(unlock); // stumm freischalten
+  try { audioCtx(); } catch {}
   $('nowWhere').textContent = demo ? 'Testfahrt durchs Rheintal läuft …' : 'Gute Fahrt! Ich melde mich bei etwas Spannendem.';
   lastStoryEnd = 0; // erste Geschichte darf sofort kommen
   $('start').hidden = true; $('drive').hidden = false;
@@ -388,7 +464,7 @@ function start(demo) {
 function stop() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   clearInterval(simTimer); clearInterval(tickTimer); watchId = simTimer = tickTimer = null; simFactor = 1;
-  speechSynthesis.cancel(); endSpeech?.(); speaking = false; paused = false; $('btnPause').textContent = 'Pause';
+  stopSpeech(); speaking = false; paused = false; $('btnPause').textContent = 'Pause';
   setAudioSession('off');
   wakeLock?.release?.(); wakeLock = null;
   pos = heading = lastFix = lastFetchPos = null; speed = 0; places.clear();
@@ -438,10 +514,10 @@ $('btnDemo').onclick = () => start(true);
 $('btnStop').onclick = stop;
 $('btnPause').onclick = () => {
   paused = !paused;
-  if (paused) speechSynthesis.pause(); else speechSynthesis.resume();
+  if (paused) { speechSynthesis.pause(); actx?.suspend?.(); } else { speechSynthesis.resume(); actx?.resume?.(); }
   $('btnPause').textContent = paused ? 'Weiter' : 'Pause';
 };
-$('btnSkip').onclick = () => { speechSynthesis.cancel(); endSpeech?.(); if (paused) $('btnPause').click(); };
+$('btnSkip').onclick = () => { stopSpeech(); if (paused) $('btnPause').click(); };
 $('btnRepeat').onclick = () => {
   if (!current || speaking) return;
   speaking = true; setAudioSession(true);
@@ -463,6 +539,7 @@ for (const [id, key] of FIELDS)
   $(id).addEventListener('change', e => {
     settings[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
     save('settings', settings); fillSettings();
+    if (key === 'voice' && settings.voice === 'piper') loadPiper();
   });
 $('setTopics').addEventListener('change', () => {
   const sel = [...$('setTopics').querySelectorAll('input:checked')].map(c => c.value);
