@@ -165,6 +165,7 @@ async function fetchAround(p) {
     }
     lastFetchPos = p; lastFetchTime = now(); fetchFails = 0; fetchError = '';
     dlog(`Wikipedia: ${data.query?.pages?.length || 0} Orte, gesamt ${places.size}`);
+    setTimeout(tick, 0); // sofort prüfen, nicht auf den nächsten Takt warten
   } catch (e) {
     // Nicht erreichbar oder gebremst: mit wachsender Pause erneut versuchen (30 s, 60 s, … max. 5 Min.)
     console.warn(e); fetchFails++; dlog('Wikipedia-Fehler: ' + (e.message || e));
@@ -252,9 +253,9 @@ function setAudioSession(mode) {
     if (navigator.audioSession) navigator.audioSession.type = mode === 'off' ? 'auto' : mode ? SESSION[settings.music] : 'ambient';
   } catch {}
 }
-let actx = null;
+let actx = null, notBefore = 0;
 function chime() {
-  if (!settings.chime) return Promise.resolve();
+  if (!settings.chime) { notBefore = 0; return Promise.resolve(); }
   try {
     audioCtx();
     const t0 = actx.currentTime + 0.05;
@@ -267,6 +268,7 @@ function chime() {
       o.connect(g).connect(actx.destination); o.start(t0 + dt); o.stop(t0 + dt + 0.65);
     });
   } catch {}
+  notBefore = (actx?.currentTime || 0) + 0.8; // Stimme startet frühestens nach dem Ton
   return new Promise(r => setTimeout(r, 800));
 }
 
@@ -321,6 +323,7 @@ function chunks(text, max) {
   }
   return parts.map(p => p.trim()).filter(Boolean);
 }
+const usingPiper = () => isPiper(settings.voice) && piperReady[piperName()] && !!fx.connect;
 const speechRate = () => +settings.rate * (KIDS[settings.kids]?.rate || 1);
 function speak(text) {
   stopSpeech();
@@ -334,6 +337,7 @@ function speak(text) {
 function stopSpeech() { speechSynthesis.cancel(); endSpeech?.(); }
 
 function speakApple(text) {
+  text = text.replace(/\n/g, ' ');
   // In Stücke von ca. 200 Zeichen an Satzgrenzen teilen: lange Texte brechen auf manchen Geräten sonst ab.
   const parts = chunks(text, 200);
   return new Promise(res => {
@@ -364,7 +368,9 @@ async function speakPiper(text) {
     dlog(`Ton blockiert (Zustand: ${ctx.state}) → iPhone-Stimme`);
     return speakApple(text);
   }
-  const parts = chunks(text, 160);
+  // Erster Teil nur der erste Satz (z. B. "Rechts von dir …: Burg X."), damit es schnell losgeht
+  const [head, ...rest] = text.split('\n');
+  const parts = rest.length ? [head.trim(), ...chunks(rest.join(' '), 160)] : chunks(text, 160);
   let cancelled = false; const sources = []; let timer = null;
   return new Promise(res => {
     endSpeech = () => {
@@ -386,7 +392,7 @@ async function speakPiper(text) {
         const buf = ctx.createBuffer(1, a.samples.length, a.sampleRate);
         buf.copyToChannel(a.samples, 0);
         const src = fx.connect(ctx, buf, settings.effect, gain);
-        t = Math.max(t, ctx.currentTime + 0.05);
+        t = Math.max(t, ctx.currentTime + 0.05, notBefore);
         src.start(t); sources.push(src);
         t += fx.playDuration(buf, settings.effect) + 0.25; // kleine Pause zwischen Sätzen
       }
@@ -447,8 +453,9 @@ async function tell(c) {
     show(current);
     addLog(c.pl, source);
     setAudioSession(true);
-    await chime();
-    await speak(say(`${where ? where + ': ' : ''}${c.pl.title}. ${text}`));
+    const chimeDone = chime();
+    if (!usingPiper()) await chimeDone; // iPhone-Stimme: erst Ton, dann sprechen
+    await speak(say(`${where ? where + ': ' : ''}${c.pl.title}.`) + '\n' + say(text)); // Ansage zuerst, separat berechnet
   } catch (e) { console.warn(e); dlog('Fehler beim Erzählen: ' + (e.message || e)); }
   setAudioSession(false);
   speaking = false;
@@ -464,7 +471,8 @@ function tick() {
   if (fetchError && !places.size) setPill('stNear', fetchError + ' – neuer Versuch gleich', false);
   else { const n = countNear(); setPill('stNear', `${n} ${n === 1 ? 'Highlight' : 'Highlights'} in der Nähe`, true); }
   if (speaking || paused) return;
-  if ((now() - lastStoryEnd) / 1000 * simFactor < FREQ[settings.freq].gap) return;
+  const gap = simTimer ? DEMO_GAP : FREQ[settings.freq].gap; // Testfahrt: kurze Pause zwischen Geschichten
+  if ((now() - lastStoryEnd) / 1000 < gap) return;
   const c = pick();
   if (c) tell(c);
 }
@@ -475,6 +483,7 @@ function countNear() {
 }
 
 function onPosition(p) {
+  const first = !pos;
   const np = { lat: p.coords.latitude, lon: p.coords.longitude };
   const t = p.timestamp || now();
   if (p.coords.speed != null && p.coords.speed >= 0) speed = p.coords.speed;
@@ -485,6 +494,7 @@ function onPosition(p) {
   pos = np;
   setPill('stGps', simTimer ? 'Testfahrt' : `GPS ±${Math.round(p.coords.accuracy || 0)} m`, true);
   $('stSpeed').textContent = `${Math.round(speed * 3.6)} km/h`;
+  if (first && tickTimer) setTimeout(tick, 0);
 }
 function onPosError(e) {
   setPill('stGps', e.code === 1 ? 'Standort nicht erlaubt' : 'GPS sucht …', false);
@@ -511,7 +521,7 @@ function start(demo) {
   else if ('geolocation' in navigator) {
     watchId = navigator.geolocation.watchPosition(onPosition, onPosError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
   } else onPosError({ code: 0 });
-  tickTimer = setInterval(tick, 3000);
+  tickTimer = setInterval(tick, 1000);
 }
 function stop() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
@@ -533,18 +543,21 @@ document.addEventListener('visibilitychange', () => {
 // ---------- Testfahrt: Koblenz → Bingen entlang des Rheins ----------
 const DEMO = [[50.3569,7.5890],[50.3090,7.5910],[50.2700,7.6170],[50.2316,7.5897],[50.1950,7.6390],[50.1525,7.7120],[50.1066,7.7262],[50.0590,7.7680],[50.0180,7.8550],[49.9669,7.8996]]
   .map(([lat, lon]) => ({ lat, lon }));
+const DEMO_GAP = 4; // Sekunden Pause zwischen Geschichten in der Testfahrt
 function startSim() {
   simFactor = 6; // läuft 6× schneller als echt
   const kmh = 80, stepS = 1;
   let seg = 0, along = 0;
-  simTimer = setInterval(() => {
+  const step = () => {
     along += kmh / 3.6 * stepS * simFactor;
     while (seg < DEMO.length - 1 && along > dist(DEMO[seg], DEMO[seg + 1])) { along -= dist(DEMO[seg], DEMO[seg + 1]); seg++; }
     if (seg >= DEMO.length - 1) { clearInterval(simTimer); $('nowWhere').textContent = 'Testfahrt beendet.'; return; }
     const b = bearing(DEMO[seg], DEMO[seg + 1]);
     const p = project(DEMO[seg], b, along);
     onPosition({ coords: { latitude: p.lat, longitude: p.lon, speed: kmh / 3.6, heading: b, accuracy: 5 }, timestamp: now() });
-  }, stepS * 1000);
+  };
+  simTimer = setInterval(step, stepS * 1000);
+  step(); // sofort losfahren
 }
 
 // ---------- Anzeige ----------

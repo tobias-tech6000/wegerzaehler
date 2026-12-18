@@ -67,18 +67,28 @@ function loadBase() {
     const espeakBlobUrl = URL.createObjectURL(new Blob([espeakData]));
     const phonWasmUrl = URL.createObjectURL(new Blob([phonWasm], { type: 'application/wasm' }));
     // Für jeden Satz ein frisches Modul (das Programm ist für einen Aufruf gebaut); Dateien kommen aus dem Speicher.
-    const phonemize = (text, lang) => new Promise((res, rej) => {
-      let out = null;
-      createPiperPhonemize({
-        print: l => { try { out = JSON.parse(l); } catch {} },
-        printErr: l => console.debug('phonemize:', l),
-        locateFile: f => f.endsWith('.wasm') ? phonWasmUrl : f.endsWith('.data') ? espeakBlobUrl : f,
-      }).then(m => {
-        try { m.callMain(['-l', lang, '--input', JSON.stringify([{ text }]), '--espeak_data', '/espeak-ng-data']); }
-        catch (e) { if (!out) return rej(e); }
-        out ? res(out) : rej(new Error('Keine Phoneme'));
-      }, rej);
+    // Ein Modul wiederverwenden (spart pro Satz das erneute Laden der Sprachdaten).
+    // Klappt ein wiederholter Aufruf nicht, wird für den Satz ein frisches Modul gebaut.
+    let sink = null;
+    const makeModule = () => createPiperPhonemize({
+      noInitialRun: true,
+      print: l => { try { sink?.(JSON.parse(l)); } catch {} },
+      printErr: l => console.debug('phonemize:', l),
+      locateFile: f => f.endsWith('.wasm') ? phonWasmUrl : f.endsWith('.data') ? espeakBlobUrl : f,
     });
+    let shared = makeModule();
+    const run = (m, text, lang) => {
+      let out = null; sink = o => { out = o; };
+      try { m.callMain(['-l', lang, '--input', JSON.stringify([{ text }]), '--espeak_data', '/espeak-ng-data']); }
+      catch (e) { if (!out) throw e; }
+      if (!out) throw new Error('Keine Phoneme');
+      return out;
+    };
+    let queue = Promise.resolve();
+    const phonemize = (text, lang) => (queue = queue.then(async () => {
+      try { return run(await shared, text, lang); }
+      catch (e) { shared = makeModule(); return run(await shared, text, lang); }
+    }));
     return { ort, phonemize };
   })().catch(e => { base = null; throw e; });
   return base;
