@@ -89,6 +89,11 @@ export function load(voice = currentVoice) {
   if (!VOICES[voice]) voice = 'thorsten';
   currentVoice = voice;
   if (sessions[voice]) return sessions[voice].then(v => ({ ...v, voice }));
+  // Nur eine Stimme im Speicher halten (iPhone-Speicher ist knapp)
+  for (const k of Object.keys(sessions)) {
+    const old = sessions[k]; delete sessions[k];
+    old.then(x => x.session.release?.()).catch(() => {});
+  }
   const v = VOICES[voice];
   progress = { loaded: 0, total: v.size + (base ? 0 : 29.3e6), state: 'loading', voice }; emit();
   sessions[voice] = (async () => {

@@ -5,6 +5,17 @@ const WIKI = 'https://de.wikipedia.org/w/api.php';
 const KIDS_WIKI = { klexikon: 'https://klexikon.zum.de/api.php', mini: 'https://miniklexikon.zum.de/api.php' };
 const $ = id => document.getElementById(id);
 
+// ---------- Diagnose-Protokoll (Einstellungen → Diagnose → Kopieren) ----------
+const diag = [];
+function dlog(msg) {
+  const t = new Date().toLocaleTimeString('de-DE');
+  diag.push(`${t} ${msg}`); if (diag.length > 150) diag.shift();
+  const el = document.getElementById('diag'); if (el) el.textContent = diag.slice(-40).join('\n');
+}
+addEventListener('error', e => dlog('FEHLER ' + (e.message || e.error) + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
+addEventListener('unhandledrejection', e => dlog('FEHLER (async) ' + (e.reason?.message || e.reason)));
+dlog('App geladen · ' + navigator.userAgent.replace(/^Mozilla\/5.0 /, '').slice(0, 90) + ' · audioSession: ' + ('audioSession' in navigator));
+
 // ---------- Einstellungen ----------
 const FREQ = {
   // minViews: Mindest-Aufrufe pro Tag (Bekanntheit), gap: Mindestabstand zwischen Erzählungen (Sek.)
@@ -153,9 +164,10 @@ async function fetchAround(p) {
       places.set(pg.pageid, pl);
     }
     lastFetchPos = p; lastFetchTime = now(); fetchFails = 0; fetchError = '';
+    dlog(`Wikipedia: ${data.query?.pages?.length || 0} Orte, gesamt ${places.size}`);
   } catch (e) {
     // Nicht erreichbar oder gebremst: mit wachsender Pause erneut versuchen (30 s, 60 s, … max. 5 Min.)
-    console.warn(e); fetchFails++;
+    console.warn(e); fetchFails++; dlog('Wikipedia-Fehler: ' + (e.message || e));
     fetchError = navigator.onLine === false ? 'Kein Internet' : 'Wikipedia antwortet gerade nicht';
     lastFetchTime = now() - 5 * 60e3 + Math.min(5 * 60e3, 30e3 * 2 ** (fetchFails - 1));
   } finally { fetching = false; }
@@ -313,6 +325,7 @@ function speak(text) {
   stopSpeech();
   if (isPiper(settings.voice)) {
     if (piperReady[piperName()] && fx.connect) return speakPiper(text);
+    dlog('Natürliche Stimme noch nicht bereit → iPhone-Stimme');
     loadPiper(); // läuft noch: diesmal mit iPhone-Stimme
   }
   return speakApple(text);
@@ -339,8 +352,17 @@ function audioCtx() {
   if (actx.state === 'suspended' && !paused) actx.resume?.();
   return actx;
 }
-function speakPiper(text) {
+async function ensureRunning(ctx) {
+  if (ctx.state === 'running') return true;
+  try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 1500))]); } catch (e) { dlog('Ton-Fortsetzen fehlgeschlagen: ' + e.message); }
+  return ctx.state === 'running';
+}
+async function speakPiper(text) {
   const ctx = audioCtx();
+  if (!(await ensureRunning(ctx))) {
+    dlog(`Ton blockiert (Zustand: ${ctx.state}) → iPhone-Stimme`);
+    return speakApple(text);
+  }
   const parts = chunks(text, 160);
   let cancelled = false; const sources = []; let timer = null;
   return new Promise(res => {
@@ -355,7 +377,10 @@ function speakPiper(text) {
       for (const p of parts) {
         let a;
         const pitch = fx.EFFECTS[settings.effect]?.pitch || 1;
-        try { a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker()); } catch (e) { console.warn(e); continue; }
+        const t0 = performance.now();
+        try { a = await piper.synth(p, speechRate() / pitch, piperName(), piperSpeaker()); }
+        catch (e) { console.warn(e); dlog('Sprachberechnung fehlgeschlagen: ' + (e.message || e)); continue; }
+        dlog(`Satz berechnet: ${(a.samples.length / a.sampleRate).toFixed(1)} s Ton in ${Math.round(performance.now() - t0)} ms, Ton: ${ctx.state}`);
         if (cancelled) return;
         const buf = ctx.createBuffer(1, a.samples.length, a.sampleRate);
         buf.copyToChannel(a.samples, 0);
@@ -366,7 +391,7 @@ function speakPiper(text) {
       }
       if (cancelled) return;
       const last = sources[sources.length - 1];
-      if (!last) return endSpeech?.();
+      if (!last) { dlog('Kein Satz konnte berechnet werden → iPhone-Stimme'); endSpeech = null; await speakApple(text); return res(); }
       last.onended = () => endSpeech?.();
       // Absicherung, falls "onended" ausbleibt (bei Pause wird neu gewartet)
       const guard = () => { timer = setTimeout(() => paused ? guard() : endSpeech?.(), Math.max(0, t - ctx.currentTime) * 1000 + 3000); };
@@ -379,6 +404,7 @@ function speakPiper(text) {
 let piper = null, piperModule = null, fx = { EFFECTS: { none: { pitch: 1 } }, connect: null, playDuration: b => b.duration };
 import('./effects.js').then(m => { fx = m; }).catch(() => {});
 const piperReady = {};
+let lastVoiceState = '';
 function loadPiper() {
   const name = piperName();
   const label = name[0].toUpperCase() + name.slice(1);
@@ -388,6 +414,7 @@ function loadPiper() {
       const el = $('stVoice'), st = $('voiceStatus');
       const n = p.voice === 'emotional' ? 'Thorsten emotional' : p.voice ? p.voice[0].toUpperCase() + p.voice.slice(1) : label;
       let txt = '', ok = true;
+      if (p.state !== lastVoiceState) { dlog(`Stimme ${n}: ${p.state}${p.error ? ' – ' + p.error : ''}`); lastVoiceState = p.state; }
       if (p.state === 'loading') txt = `Stimme ${n} lädt ${Math.min(99, Math.round(100 * p.loaded / p.total))} %`;
       else if (p.state === 'ready') txt = `Stimme ${n} bereit`;
       else if (p.state === 'error') { txt = `Stimme ${n} konnte nicht laden – iPhone-Stimme aktiv`; ok = false; }
@@ -396,12 +423,14 @@ function loadPiper() {
     });
     return m;
   });
-  return piperModule.then(m => m.load(name)).then(() => { piperReady[name] = true; }).catch(e => console.warn(e));
+  for (const k in piperReady) if (k !== name) delete piperReady[k]; // andere Stimmen werden freigegeben
+  return piperModule.then(m => m.load(name)).then(() => { piperReady[name] = true; }).catch(e => { console.warn(e); dlog('Stimme laden fehlgeschlagen: ' + (e.message || e)); });
 }
 if (isPiper(settings.voice)) loadPiper();
 
 async function tell(c) {
   speaking = true;
+  dlog(`Erzähle: ${c.pl.title} (${Math.round(c.d)} m, Stimme ${settings.voice}, Effekt ${settings.effect})`);
   told[c.pl.id] = now(); save('told', told);
   const kids = KIDS[settings.kids];
   const where = settings.direction ? whereText(c.d, c.rel) : '';
@@ -412,16 +441,17 @@ async function tell(c) {
       if (text) source = 'Klexikon';
     }
     if (!text) text = await fetchExtract(c.pl, kids ? kids.sentences : settings.len);
-    if (!text) { speaking = false; return; }
+    if (!text) { speaking = false; dlog('Kein Text gefunden'); return; }
     current = { where, title: c.pl.title, text, source };
     show(current);
     addLog(c.pl, source);
     setAudioSession(true);
     await chime();
     await speak(`${where ? where + ': ' : ''}${c.pl.title}. ${text}`);
-  } catch (e) { console.warn(e); }
+  } catch (e) { console.warn(e); dlog('Fehler beim Erzählen: ' + (e.message || e)); }
   setAudioSession(false);
   speaking = false;
+  dlog('Erzählung beendet');
   lastStoryEnd = now();
 }
 
@@ -465,6 +495,7 @@ function setPill(id, txt, ok) { const el = $(id); el.textContent = txt; el.class
 
 // ---------- Start/Stopp ----------
 function start(demo) {
+  dlog(demo ? 'Testfahrt gestartet' : 'Fahrt gestartet');
   // Sprachausgabe und Ton auf iOS freischalten (muss im Klick passieren)
   loadVoices();
   // Wichtig: zuerst "ambient", damit laufende Musik beim Start NICHT beendet wird.
@@ -571,6 +602,11 @@ $('btnTestVoice').onclick = async () => {
   setAudioSession(true); await chime();
   await speak(KIDS[settings.kids] ? 'Schau mal nach rechts! Da oben auf dem Berg steht eine echte Ritterburg.' : 'So klinge ich. Rechts von dir, etwa 2 Kilometer entfernt: die Burg Rheinfels.');
   setAudioSession(false);
+};
+$('btnDiag').onclick = async () => {
+  const txt = ['Wegerzähler-Diagnose', 'Einstellungen: ' + JSON.stringify(settings), ...diag].join('\n');
+  try { await navigator.clipboard.writeText(txt); $('btnDiag').textContent = 'Kopiert – jetzt im Chat einfügen'; }
+  catch { $('diag').textContent = txt; $('btnDiag').textContent = 'Bitte Text unten markieren und kopieren'; }
 };
 $('btnClearHist').onclick = () => { told = {}; save('told', told); $('btnClearHist').textContent = 'Erledigt'; };
 $('btnReset').onclick = () => { Object.assign(settings, DEFAULTS, { topics: [...DEFAULTS.topics] }); save('settings', settings); loadVoices(); fillSettings(); };
