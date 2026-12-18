@@ -18,10 +18,10 @@ dlog('App geladen · ' + navigator.userAgent.replace(/^Mozilla\/5.0 /, '').slice
 
 // ---------- Einstellungen ----------
 const FREQ = {
-  // minViews: Mindest-Aufrufe pro Tag (Bekanntheit), gap: Mindestabstand zwischen Erzählungen (Sek.)
-  high: { minViews: 60, gap: 420 },
-  mid:  { minViews: 20, gap: 180 },
-  low:  { minViews: 5,  gap: 60 },
+  // minLen: Mindestlänge des Wikipedia-Artikels in Bytes (Maß für Bedeutung), gap: Mindestabstand zwischen Erzählungen (Sek.)
+  high: { minLen: 25000, gap: 420 },
+  mid:  { minLen: 12000, gap: 180 },
+  low:  { minLen: 5000,  gap: 60 },
 };
 const TOPICS = [
   { id: 'orte',   label: 'Städte & Dörfer' },
@@ -101,12 +101,16 @@ async function wiki(params, base = WIKI) {
     u.searchParams.set(k, v);
   const r = await fetch(u);
   if (!r.ok) throw new Error('Wiki ' + r.status);
-  return r.json();
+  const data = await r.json();
+  if (data.error) throw new Error('Wiki: ' + (data.error.info || data.error.code));
+  return data;
 }
 
 // Typen aus den Wikipedia-Koordinaten: Gewicht und wie weit ein Ort "reicht"
 const TYPE = {
   landmark: { w: 1.6, reach: 3000 },
+  building: { w: 1.4, reach: 2500 },
+  landscape:{ w: 1.0, reach: 6000 },
   city:     { w: 1.2, reach: 4000 },
   mountain: { w: 1.4, reach: 8000 },
   waterbody:{ w: 1.2, reach: 3000 },
@@ -141,28 +145,41 @@ function topicsOf(pl) {
   return t;
 }
 
+// Organisationen, Behörden u. Ä. sind keine Sehenswürdigkeiten
+const ORG_RX = /organisation|stiftung|unternehmen|verein\b|behörde|hochschule|universität|schule\b|gymnasium|kaserne|bundeswehr|krankenhaus|klinik|feuerwehr|verlag|partei|verband|gericht|justizvollzug|polizei|sportverein|fußballverein|brauerei|firma|gesellschaft|institut|amt\b/i;
+
 async function fetchAround(p) {
   fetching = true;
   try {
+    // Bis zu 500 Artikel im Umkreis von 10 km; die Artikellänge zeigt, wie bedeutend ein Ort ist.
     const data = await wiki({
       generator: 'geosearch', ggscoord: `${p.lat.toFixed(5)}|${p.lon.toFixed(5)}`,
-      ggsradius: 10000, ggslimit: 50,
-      prop: 'coordinates|pageviews|description|categories', coprop: 'type|dim', colimit: 'max', pvipdays: 30,
-      clshow: '!hidden', cllimit: 'max',
+      ggsradius: 10000, ggslimit: 500,
+      prop: 'coordinates|info|description', coprop: 'type|dim', colimit: 'max',
     });
+    const fresh = [];
     for (const pg of data.query?.pages || []) {
       if (places.has(pg.pageid) || !pg.coordinates?.length) continue;
       const c = pg.coordinates[0];
-      const views = Object.values(pg.pageviews || {}).filter(v => v != null);
-      const avg = views.length ? views.reduce((a, b) => a + b, 0) / views.length : 0;
       const pl = {
-        id: pg.pageid, title: pg.title, desc: pg.description || '', lat: c.lat, lon: c.lon, type: c.type || '', views: avg,
-        cats: (pg.categories || []).map(x => x.title.replace(/^Kategorie:/, '')).join(' | '),
+        id: pg.pageid, title: pg.title, desc: pg.description || '', lat: c.lat, lon: c.lon, type: c.type || '',
+        len: pg.length || 0, cats: '',
       };
+      pl.org = ORG_RX.test(pl.desc);
       pl.topics = topicsOf(pl);
-      pl.kid = KID_RX.test(`${pl.title} ${pl.desc} ${pl.cats}`);
-      places.set(pg.pageid, pl);
+      pl.kid = KID_RX.test(`${pl.title} ${pl.desc}`);
+      places.set(pg.pageid, pl); fresh.push(pl);
     }
+    // Kategorien (für die Themen) nur für die bedeutendsten neuen Orte nachladen – im Hintergrund
+    const top = fresh.filter(pl => pl.len >= FREQ.low.minLen).sort((a, b) => b.len - a.len).slice(0, 40);
+    if (top.length) wiki({ pageids: top.map(pl => pl.id).join('|'), prop: 'categories', clshow: '!hidden', cllimit: 'max' })
+      .then(d => {
+        for (const pg of d.query?.pages || []) {
+          const pl = places.get(pg.pageid); if (!pl || !pg.categories) continue;
+          pl.cats = pg.categories.map(x => x.title.replace(/^Kategorie:/, '')).join(' | ');
+          pl.topics = topicsOf(pl); pl.kid = KID_RX.test(`${pl.title} ${pl.desc} ${pl.cats}`);
+        }
+      }).catch(e => dlog('Kategorien nicht geladen: ' + (e.message || e)));
     lastFetchPos = p; lastFetchTime = now(); fetchFails = 0; fetchError = '';
     dlog(`Wikipedia: ${data.query?.pages?.length || 0} Orte, gesamt ${places.size}`);
     setTimeout(tick, 0); // sofort prüfen, nicht auf den nächsten Takt warten
@@ -206,7 +223,9 @@ function clean(t) {
 // ---------- Auswahl: was wird als Nächstes erzählt? ----------
 function eligible(pl) {
   const f = FREQ[settings.freq];
-  if (told[pl.id] || pl.views < f.minViews || !typeInfo(pl.type).reach) return false;
+  const minLen = simTimer ? Math.min(f.minLen, FREQ.mid.minLen) : f.minLen; // Testfahrt: mindestens "Ausgewogen", damit es flott geht
+  if (told[pl.id] || pl.len < minLen || !typeInfo(pl.type).reach) return false;
+  if (pl.org && settings.freq !== 'low') return false;
   return [...pl.topics].some(t => settings.topics.includes(t));
 }
 function pick() {
@@ -224,7 +243,7 @@ function pick() {
       rel = relAngle(heading, bearing(pos, pl));
       if (Math.abs(rel) > 110) continue; // liegt hinter uns
     }
-    let score = Math.log10(pl.views + 1) * ti.w * (1 - d / (reach * 1.5));
+    let score = Math.log10(pl.len / 1000 + 1) * ti.w * (1 - d / (reach * 1.5));
     if (kids && pl.kid) score *= 1.6;
     if (!best || score > best.score) best = { pl, d, rel, score };
   }
