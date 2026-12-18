@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wegerzähler</title>
+<meta name="description" content="Erzählt dir beim Autofahren Interessantes über Orte, an denen du vorbeifährst.">
+<meta name="theme-color" content="#0b1d2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Wegerzähler">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Wegerzähler</h1>
+  <button id="btnSettings" class="ghost" aria-label="Einstellungen">Einstellungen</button>
+</header>
+
+<main>
+  <section id="start" class="card">
+    <p class="lead">Interessantes über Orte, an denen du gerade vorbeifährst, vorgelesen.</p>
+    <button id="btnStart" class="big">Fahrt starten</button>
+    <button id="btnDemo" class="ghost">Testfahrt durchs Rheintal (ohne Auto)</button>
+    <p class="hint">Tipp: iPhone in die Halterung, ans Ladekabel, App geöffnet lassen. Der Bildschirm bleibt dann an.</p>
+  </section>
+
+  <section id="drive" class="card" hidden>
+    <div class="status">
+      <span id="stGps" class="pill">GPS …</span>
+      <span id="stSpeed" class="pill">– km/h</span>
+      <span id="stNear" class="pill">Suche Orte …</span>
+    </div>
+    <div id="now">
+      <p id="nowWhere" class="where">Ich höre zu und melde mich bei etwas Spannendem.</p>
+      <h2 id="nowTitle"></h2>
+      <p id="nowText" class="text"></p>
+    </div>
+    <div class="controls">
+      <button id="btnPause" class="big">Pause</button>
+      <button id="btnSkip">Weiter ›</button>
+      <button id="btnRepeat">Nochmal</button>
+    </div>
+    <button id="btnStop" class="ghost">Fahrt beenden</button>
+  </section>
+
+  <section id="logWrap" class="card" hidden>
+    <h3>Bisher erzählt</h3>
+    <ol id="log"></ol>
+  </section>
+</main>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h3>Einstellungen</h3>
+    <label>Wie oft erzählen?
+      <select id="setFreq">
+        <option value="high">Selten, nur Highlights</option>
+        <option value="mid">Ausgewogen</option>
+        <option value="low">Viel erzählen</option>
+      </select>
+    </label>
+    <label>Länge
+      <select id="setLen">
+        <option value="3">Kurz (ca. 20 Sek.)</option>
+        <option value="5">Mittel (ca. 40 Sek.)</option>
+        <option value="8">Lang (ca. 1 Min.)</option>
+      </select>
+    </label>
+    <label>Stimme
+      <select id="setVoice"></select>
+    </label>
+    <label>Sprechtempo
+      <input id="setRate" type="range" min="0.7" max="1.3" step="0.05">
+    </label>
+    <button type="button" id="btnTestVoice">Stimme testen</button>
+    <button type="button" id="btnClearHist" class="ghost">Erzählte Orte vergessen (alles wieder neu)</button>
+    <p class="hint">Bessere Stimmen: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch → z. B. „Anna (Verbessert)“ laden.</p>
+    <button value="close" class="big">Fertig</button>
+  </form>
+</dialog>
+
+<footer>
+  Texte aus der <a href="https://de.wikipedia.org" target="_blank" rel="noopener">deutschsprachigen Wikipedia</a>, Lizenz <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Nicht während der Fahrt bedienen.
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
