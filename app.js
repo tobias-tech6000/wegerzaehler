@@ -220,8 +220,11 @@ function whereText(d, rel) {
 // Safari (iOS 17+) kennt navigator.audioSession: damit sagt die Seite dem iPhone,
 // wie andere Audio-Apps (Spotify …) reagieren sollen.
 const SESSION = { duck: 'transient', pause: 'transient-solo', mix: 'ambient' };
-function setAudioSession(active) {
-  try { if (navigator.audioSession) navigator.audioSession.type = active ? SESSION[settings.music] : 'auto'; } catch {}
+function setAudioSession(mode) {
+  // mode: true = Erzählung läuft, false = Fahrt läuft (andere Musik ungestört), 'off' = App beendet
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = mode === 'off' ? 'auto' : mode ? SESSION[settings.music] : 'ambient';
+  } catch {}
 }
 let actx = null;
 function chime() {
@@ -352,8 +355,10 @@ function setPill(id, txt, ok) { const el = $(id); el.textContent = txt; el.class
 function start(demo) {
   // Sprachausgabe und Ton auf iOS freischalten (muss im Klick passieren)
   loadVoices();
-  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume?.(); } catch {}
-  speechSynthesis.speak(utter(demo ? 'Testfahrt durchs Rheintal. Los geht’s.' : 'Gute Fahrt. Ich melde mich, wenn wir an etwas Spannendem vorbeikommen.'));
+  // Wichtig: zuerst "ambient", damit laufende Musik beim Start NICHT beendet wird.
+  setAudioSession(false);
+  const unlock = utter(' '); unlock.volume = 0; speechSynthesis.speak(unlock); // stumm freischalten
+  $('nowWhere').textContent = demo ? 'Testfahrt durchs Rheintal läuft …' : 'Gute Fahrt! Ich melde mich bei etwas Spannendem.';
   lastStoryEnd = 0; // erste Geschichte darf sofort kommen
   $('start').hidden = true; $('drive').hidden = false;
   keepAwake();
@@ -367,7 +372,7 @@ function stop() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   clearInterval(simTimer); clearInterval(tickTimer); watchId = simTimer = tickTimer = null; simFactor = 1;
   speechSynthesis.cancel(); endSpeech?.(); speaking = false; paused = false; $('btnPause').textContent = 'Pause';
-  setAudioSession(false);
+  setAudioSession('off');
   wakeLock?.release?.(); wakeLock = null;
   pos = heading = lastFix = lastFetchPos = null; speed = 0; places.clear();
   $('drive').hidden = true; $('start').hidden = false;
