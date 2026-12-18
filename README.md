@@ -10,6 +10,7 @@ Texte: Wikipedia / Klexikon, CC BY-SA 4.0.
 
 | Teil | Ordner | Lizenz |
 |---|---|---|
-| Stimme „Thorsten“ (Piper, Datensatz von Thorsten Müller) | `voices/` | CC0 |
+| Stimmen „Thorsten“ und „Kerstin“ (Piper) | `voices/` | CC0 |
+| Stimmen „Ramona“ und „Eva“ (Piper, M-AILABS-Datensatz) | `voices/` | M-AILABS-Lizenz (frei nutzbar, siehe https://www.caito.de/2019/01/03/the-m-ailabs-speech-dataset/) |
 | Piper-Phonemizer mit espeak-ng (über `@diffusionstudio/piper-wasm`, `@diffusionstudio/vits-web`) | `vendor/piper/` | MIT; espeak-ng: GPL-3.0 (Quelle: https://github.com/espeak-ng/espeak-ng) |
 | ONNX Runtime Web 1.20.1 | `vendor/ort/` | MIT |

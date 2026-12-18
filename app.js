@@ -28,12 +28,21 @@ const KIDS = {
   '10-13':{ sentences: 4, rate: 1, src: ['klexikon'], intro: false },
 };
 const DEFAULTS = {
-  freq: 'high', len: '5', voice: 'piper', rate: '1',
+  freq: 'high', len: '5', voice: 'piper:thorsten', rate: '1',
   topics: TOPICS.map(t => t.id), kids: '0',
   music: 'duck', chime: true, volume: '1', direction: true,
 };
 const settings = Object.assign({}, DEFAULTS, load('settings', {}));
-if (settings.voiceV !== 2) { settings.voice = 'piper'; settings.voiceV = 2; save('settings', settings); } // neue Stimme als Standard
+if (settings.voiceV !== 2) { settings.voice = 'piper:thorsten'; settings.voiceV = 2; save('settings', settings); } // neue Stimme als Standard
+if (settings.voice === 'piper') { settings.voice = 'piper:thorsten'; save('settings', settings); }
+const PIPER_VOICES = [ // Name, Anzeige, ungefähre Größe beim ersten Laden
+  ['thorsten', 'Thorsten – männlich, beste Qualität (empfohlen)'],
+  ['kerstin', 'Kerstin – weiblich'],
+  ['ramona', 'Ramona – weiblich'],
+  ['eva', 'Eva – weiblich, klein und schnell'],
+];
+const isPiper = v => v.startsWith('piper');
+const piperName = () => settings.voice.split(':')[1] || 'thorsten';
 function load(k, d) { try { return JSON.parse(localStorage.getItem('wz.' + k)) ?? d; } catch { return d; } }
 function save(k, v) { try { localStorage.setItem('wz.' + k, JSON.stringify(v)); } catch {} }
 
@@ -267,13 +276,15 @@ function loadVoices() {
     .map(v => Object.assign(v, { q: voiceQuality(v) }));
   voices.sort((a, b) => b.q.rank - a.q.rank || a.name.localeCompare(b.name));
   const sel = $('setVoice');
-  sel.innerHTML = '<option value="piper">Thorsten – natürliche Stimme (empfohlen)</option>';
+  sel.innerHTML = '<optgroup label="Natürliche Stimmen (kostenlos, laufen auf dem iPhone)">' +
+    PIPER_VOICES.map(([id, l]) => `<option value="piper:${id}">${l}</option>`).join('') + '</optgroup><optgroup label="Einfache iPhone-Stimmen" id="appleVoices"></optgroup>';
+  const grp = sel.querySelector('#appleVoices');
   for (const v of voices) {
     const o = document.createElement('option'); o.value = v.voiceURI;
-    o.textContent = 'iPhone: ' + v.name + (v.q.label ? ` (${v.q.label})` : '') + (v.lang !== 'de-DE' ? ` – ${v.lang}` : '');
-    sel.append(o);
+    o.textContent = v.name + (v.q.label ? ` (${v.q.label})` : '') + (v.lang !== 'de-DE' ? ` – ${v.lang}` : '');
+    grp.append(o);
   }
-  sel.value = settings.voice === 'piper' || voices.some(v => v.voiceURI === settings.voice) ? settings.voice : 'piper';
+  sel.value = isPiper(settings.voice) || voices.some(v => v.voiceURI === settings.voice) ? settings.voice : 'piper:thorsten';
 }
 speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
 
@@ -296,8 +307,8 @@ function chunks(text, max) {
 const speechRate = () => +settings.rate * (KIDS[settings.kids]?.rate || 1);
 function speak(text) {
   stopSpeech();
-  if (settings.voice === 'piper') {
-    if (piper && piper.state() === 'ready') return speakPiper(text);
+  if (isPiper(settings.voice)) {
+    if (piperReady[piperName()]) return speakPiper(text);
     loadPiper(); // läuft noch: diesmal mit iPhone-Stimme
   }
   return speakApple(text);
@@ -339,7 +350,7 @@ function speakPiper(text) {
       const gain = ctx.createGain(); gain.gain.value = +settings.volume; gain.connect(ctx.destination);
       for (const p of parts) {
         let a;
-        try { a = await piper.synth(p, speechRate()); } catch (e) { console.warn(e); continue; }
+        try { a = await piper.synth(p, speechRate(), piperName()); } catch (e) { console.warn(e); continue; }
         if (cancelled) return;
         const buf = ctx.createBuffer(1, a.samples.length, a.sampleRate);
         buf.copyToChannel(a.samples, 0);
@@ -360,25 +371,28 @@ function speakPiper(text) {
 }
 
 // Stimme im Hintergrund laden (einmalig ca. 90 MB, danach auf dem Gerät gespeichert)
-let piper = null, piperLoading = null;
+let piper = null, piperModule = null;
+const piperReady = {};
 function loadPiper() {
-  if (piperLoading) return piperLoading;
-  piperLoading = import('./piper.js').then(m => {
+  const name = piperName();
+  const label = name[0].toUpperCase() + name.slice(1);
+  piperModule = piperModule || import('./piper.js').then(m => {
     piper = m;
     m.onProgress(p => {
       const el = $('stVoice'), st = $('voiceStatus');
+      const n = p.voice ? p.voice[0].toUpperCase() + p.voice.slice(1) : label;
       let txt = '', ok = true;
-      if (p.state === 'loading') txt = `Stimme lädt ${Math.min(99, Math.round(100 * p.loaded / p.total))} %`;
-      else if (p.state === 'ready') txt = 'Stimme Thorsten bereit';
-      else if (p.state === 'error') { txt = 'Stimme konnte nicht laden – iPhone-Stimme aktiv'; ok = false; }
+      if (p.state === 'loading') txt = `Stimme ${n} lädt ${Math.min(99, Math.round(100 * p.loaded / p.total))} %`;
+      else if (p.state === 'ready') txt = `Stimme ${n} bereit`;
+      else if (p.state === 'error') { txt = `Stimme ${n} konnte nicht laden – iPhone-Stimme aktiv`; ok = false; }
       el.hidden = !txt || p.state === 'ready'; setPill('stVoice', txt, ok);
       st.textContent = txt;
     });
-    return m.load();
-  }).catch(e => { console.warn(e); piperLoading = null; });
-  return piperLoading;
+    return m;
+  });
+  return piperModule.then(m => m.load(name)).then(() => { piperReady[name] = true; }).catch(e => console.warn(e));
 }
-if (settings.voice === 'piper') loadPiper();
+if (isPiper(settings.voice)) loadPiper();
 
 async function tell(c) {
   speaking = true;
@@ -539,7 +553,7 @@ for (const [id, key] of FIELDS)
   $(id).addEventListener('change', e => {
     settings[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
     save('settings', settings); fillSettings();
-    if (key === 'voice' && settings.voice === 'piper') loadPiper();
+    if (key === 'voice' && isPiper(settings.voice)) loadPiper();
   });
 $('setTopics').addEventListener('change', () => {
   const sel = [...$('setTopics').querySelectorAll('input:checked')].map(c => c.value);
